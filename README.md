@@ -16,7 +16,7 @@ One window, no web browser, no API key. Runs locally on Windows.
 
 1. **Search** YouTube from the top bar, or paste a link. To play a video or audio file from your computer, click the **folder button** next to search. Results appear on the right with thumbnails, length, channel and views. Your recent searches and recently played videos are one click away.
 2. **Watch** in the built-in player (mpv). yt-dlp finds the stream; quality goes up to 4K, and there's an audio-only option. Playback speed goes from 0.1x to 5x (presets, or type your own value).
-3. **Mark clips** with <kbd>I</kbd> (in) and <kbd>O</kbd> (out). Each clip shows up green on the seek bar. For exact cuts, pause and step with <kbd>←</kbd> <kbd>→</kbd> one frame at a time, or switch on **frame-by-frame mode** (<kbd>E</kbd>). <kbd>L</kbd> loops a clip so you can check it.
+3. **Mark clips** with <kbd>I</kbd> (in) and <kbd>O</kbd> (out). Each clip shows up green on the seek bar. For exact cuts, pause and step with <kbd>←</kbd> <kbd>→</kbd> one frame at a time, or switch on **frame-by-frame mode** (<kbd>E</kbd>). <kbd>L</kbd> loops a clip so you can check it. To adjust a clip, click its pencil button (edit mode): drag the amber IN / OUT handles on the seek bar, or press <kbd>I</kbd> / <kbd>O</kbd> to move them to the playhead. <kbd>Enter</kbd> or <kbd>Esc</kbd> finishes.
 4. **Extract** as *Voice only*, *Audio* or *Video*. Several clips are either merged into **one file** or saved as **separate files**, your choice; with no clips, the whole video is saved.
 
 ## Features
@@ -57,6 +57,19 @@ Press <kbd>E</kbd> or click the film-strip button to turn it on or off. While it
 
 Even with the mode off, <kbd>←</kbd> <kbd>→</kbd> step one frame whenever the video is paused.
 
+### ClearZoom: zoom in and upscale with AI
+
+Zoom into part of the picture, such as a player, a face or a scoreboard, and let it follow the action. The saved video shows only that part, sharpened back to full resolution by the **Real-ESRGAN** AI upscaler.
+
+1. Pause on a frame and press <kbd>Z</kbd> (or click the magnifier button). The frame freezes with the editor on top.
+2. Drag a rectangle. It always keeps the video's shape. Drag inside it to move it, drag a corner to resize it, or use the mouse wheel to zoom in or out. The rectangle becomes a **key frame** at this exact frame, shown as a blue mark on the seek bar.
+3. Step to another frame (<kbd>,</kbd> <kbd>.</kbd> <kbd>←</kbd> <kbd>→</kbd>, or the seek bar) and place the rectangle again. Between key frames it glides smoothly. Before the first and after the last key frame it holds still. <kbd>[</kbd> <kbd>]</kbd> jump between key frames and <kbd>Del</kbd> removes the one on screen. <kbd>Z</kbd> or <kbd>Esc</kbd> closes the editor.
+4. Playback now previews the zoom live. Save as *Video* with the **ClearZoom** chip on and Extract renders every frame through Real-ESRGAN at the source resolution, for the clips or for the whole video.
+
+Pick the model in the options menu (▾): *RealBasicVSR (video, sharpest)*, the default, a video model that lines up neighbouring frames and pools their detail, so player outlines and shirt numbers come out crisp and steady even from compressed footage (about 1.3 frames/s for a 2x zoom of 1080p on an RTX 4090); *RealESRNet (clear, natural)*, faithful but close to a plain stretch; *general (fast)*, about 10 times faster but smoother and more "painted"; *x4plus*, a GAN model that invents more texture; or *anime*. While the video is paused, the player shows the frame upscaled by the chosen model. The first export installs PyTorch (one time, about 3 GB, or `install_clearzoom.bat`), which is skipped if the BGM filter is already installed. The model itself (17–148 MB) is downloaded on first use. Key frames are saved per video, like clips. Click the ClearZoom chip to switch the zoom off without losing them.
+
+**Enhance** (the chip next to ClearZoom, for *Video*) runs the same model over every frame, zoomed or not, and saves at the source resolution: the model upscales 4x and the result is shrunk back, which cleans up compression and sharpens edges. It is slow (a few seconds per 1080p frame on an RTX 4090), so it suits highlight clips more than whole games.
+
 ### Clips and one-click extraction
 
 <img src="docs/screenshots/clips-extract.png?v=3" alt="Clips list and the Extract panel" width="100%">
@@ -71,6 +84,22 @@ Even with the mode off, <kbd>←</kbd> <kbd>→</kbd> step one frame whenever th
 <img src="docs/screenshots/extracting.png?v=3" alt="Extracting three clips as voice only, with progress" width="100%">
 
 The **BGM filter** separates the voice from music and effects using the **BS-RoFormer** AI vocal model. Pauses between words come out silent. It's made for building clean voice references, for example for voice cloning or text-to-speech. An optional **Extra clean-up** pass (Mel-RoFormer) also removes room noise, wind and ambience. It runs on an NVIDIA GPU when there is one. Setup is one-time: click *Voice only ↓* and the app offers to install it (about 3.5 GB).
+
+### Channel Mixer & expandable clips: split voice by person and background sound
+
+**Double-click any clip** in the **Clips** list (or click its **`▸`** arrow) to expand it into its **Video** track and **Audio** tracks — the audio automatically splits with AI into each person's voice (`Person 1`, `Person 2`, …) and **`Background Sound`**, with live **Solo (`S`)**, **Mute (`M`)**, **Volume (0–200%)**, inline rename, **`▶`** jump-to-turn, and per-track export (`MP4` with custom mix, speech-only trimmed, or separate files).
+
+You can also click the **sliders button** in the player control bar (or press <kbd>C</kbd>), or select **Save as → Channels** in the Extract panel, to split a whole video or clip into independent channels:
+
+- **By Person + Background Sound (AI)** *(TIGER-DnR + HarmoChrono `se_base_48k` + continuous `TIGER-speech` + multilingual WeSpeaker & CAM++ voiceprints)* — strips non-voice sounds, music, SFX, and room noise onto a dedicated `Background Sound` channel, then continuously AI-unmixes overlapping voices across the entire track and clusters each distinct speaker (`Person 1` through `Person 8`, or choose a fixed count `2–8`) at full 44.1 kHz voice quality. Click any person's **▶** button to jump between their turns, click their name to rename them (e.g. *Host*, *Guest*), see color-coded speaking bars on the seek bar, and save either full synced tracks or **Speech only** (silences trimmed).
+- **Lock voice (extract one person)** — mark a 2–5 s clip where one person speaks (<kbd>I</kbd> / <kbd>O</kbd>) and click **Lock voice** in the Channel Mixer to learn their voiceprint and isolate ONLY that person (`Locked Person`), `Other Voices`, and `Sounds` across the entire video.
+- **By Person + Noise Removal (Fast)** — AI strips room noise/ambience and unmixes each person's voice without BGM separation, ideal for interviews, meetings, and podcasts.
+- **Speech · Music · SFX** *(TIGER-DnR, 44.1 kHz)* — separates dialogue, background music and sound effects.
+- **2 / 3 Overlapping Speakers** *(TIGER-speech / SepFormer)* — continuous overlap unmixing for nonstop cross-talk.
+- **4 Stems / 6 Stems** *(Demucs `htdemucs` / `htdemucs_6s`)* — splits music into `Vocals`, `Drums`, `Bass`, `Other` (plus `Guitar` and `Piano` in 6-stem mode).
+- **Vocals · Instrumental** *(BS-RoFormer or Demucs)* — keeps both clean vocals and the instrumental track.
+
+In the **Channel Mixer**, press **Split** (on the selected clip or the whole video) to live-preview with per-channel **Solo (`S`)**, **Mute (`M`)**, **Volume (0–200%)**, and **Original** A/B bypass directly inside the player. Then export **each channel as a separate file**, **speech only (trimmed)**, a **custom mixed audio file**, **MP4 video with your custom mix**, or a **multi-track `.mka`** file with all named channels packed together.
 
 ### Video at the resolution you choose
 
@@ -115,9 +144,11 @@ Later launches start straight away. `run.bat` also updates yt-dlp each time, bec
 | <kbd>Shift</kbd>+<kbd>←</kbd> <kbd>→</kbd> | Back / forward 1 s (frame mode: 10 frames) | <kbd>L</kbd> | Loop the selected clip (again: stop) |
 | <kbd>J</kbd> | Back 10 s | <kbd>Del</kbd> | Delete the selected clip |
 | <kbd>,</kbd> <kbd>.</kbd> | Previous / next frame | <kbd>M</kbd> | Mute |
-| <kbd>F</kbd> / double-click | Full screen: player only (<kbd>Esc</kbd> to leave) | <kbd>Enter</kbd> | Search / open the pasted link |
+| <kbd>F</kbd> | Full screen: player only (<kbd>Esc</kbd> to leave) | <kbd>Enter</kbd> | Search / open the pasted link |
 | <kbd>E</kbd> | Frame-by-frame mode on / off | <kbd>S</kbd> | Screenshot of the current frame |
-| <kbd>Ctrl</kbd>+<kbd>O</kbd> | Play a file from your computer | | |
+| <kbd>Z</kbd> | ClearZoom editor on / off | <kbd>[</kbd> <kbd>]</kbd> | Previous / next ClearZoom key frame |
+| <kbd>C</kbd> | Channel Mixer on / off | <kbd>Ctrl</kbd>+<kbd>O</kbd> | Play a file from your computer |
+| click / double-click video | Play / pause; full screen | | |
 
 ## Output
 
@@ -143,6 +174,9 @@ run.bat "https://www.youtube.com/watch?v=XXXX" -f mp3 -b 320
 run.bat URL --video --res 1080                                 (MP4, max 1080p)
 run.bat URL --timeline "6:57-7:02, 12:10-12:30" --filter-bgm --combine
 run.bat URL --filter-bgm --denoise -f flac                     (voice only + extra clean-up)
+run.bat URL --channels persons --trimmed -f mp3                (split voice by person, speech only)
+run.bat URL --channels all -f wav                              (split into Speaker 1, Speaker 2, Music, SFX)
+run.bat "D:\clips\interview.mp4" --channels speakers2          (split 2 overlapping speakers)
 run.bat "D:\clips\interview.mp4" --filter-bgm                   (local files work too)
 run.bat PLAYLIST_URL --playlist -o D:\audio
 run.bat --search "piano practice" --search-limit 10            (search, print URLs)
@@ -165,7 +199,12 @@ run.bat URL --cookies youtube_cookies.txt                      (download signed 
 ```
 ytubeviewer.py      the app (player, clips, extract, sign-in)
 ytubecatcher.py     the engine: download, cut, BGM filter, combine; also the classic window and the CLI
+clearzoom.py        ClearZoom: key-framed zoom + Real-ESRGAN upscaling (run by the app as a child process)
+channelsplit.py     multi-channel sound source & speaker separation, live mpv mixer helpers, export
+diarize.py          neural speaker diarization & per-person voice splitting (pyannote-seg3 + WeSpeaker)
+sepmodels.py        pure-PyTorch TIGER, TIGER-DnR and SepFormer inference models
 run.bat             setup + launcher        install_vocals.bat   optional BGM filter (PyTorch, BS-RoFormer, Demucs)
+                                            install_clearzoom.bat optional ClearZoom engine (PyTorch)
 make_package.bat    builds the Windows installer into dist\ (uses installer/)
 installer/          build_installer.ps1, YtubeCatcher.iss (Inno Setup), app icon
 docs/               README screenshots and diagram

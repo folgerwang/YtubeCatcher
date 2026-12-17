@@ -19,13 +19,17 @@ if exist "runtime\python.exe" (
 
 where nvidia-smi >nul 2>nul
 if %errorlevel%==0 (
-    echo NVIDIA GPU detected - installing CUDA build of PyTorch...
-    %PY% install torch torchaudio --index-url https://download.pytorch.org/whl/cu128
+    echo NVIDIA GPU detected - ensuring CUDA build of PyTorch...
+    %PYX% -c "import torch; assert torch.cuda.is_available()" 2>nul
+    if errorlevel 1 (
+        %PY% install torch torchaudio --index-url https://download.pytorch.org/whl/cu128
+    )
+    %PY% install "audio-separator[cpu]" demucs onnxruntime harmochrono soundfile safetensors huggingface-hub "numpy>=2" --extra-index-url https://download.pytorch.org/whl/cu128
 ) else (
     echo No NVIDIA GPU found - installing CPU build of PyTorch (separation will be slower)...
     %PY% install torch torchaudio
+    %PY% install "audio-separator[cpu]" demucs onnxruntime harmochrono soundfile safetensors huggingface-hub "numpy>=2"
 )
-%PY% install "audio-separator[cpu]" demucs "numpy>=2"
 %PYX% -c "import audio_separator, demucs; print('BGM filter engines OK: BS-RoFormer + Demucs')"
 %PYX% -c "import torch;print('CUDA available:', torch.cuda.is_available())"
 echo Done. Restart YtubeCatcher - the BGM filter is now enabled.

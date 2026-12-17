@@ -157,6 +157,14 @@ def bgm_filter_available() -> bool:
     return roformer_available() or demucs_available()
 
 
+def channels_available() -> bool:
+    try:
+        import channelsplit
+        return channelsplit.torch_available()
+    except Exception:
+        return False
+
+
 def default_quality() -> str:
     return "best" if roformer_available() else "fast"
 
@@ -210,11 +218,26 @@ def _unique(path: str) -> str:
 
 
 # --------------------------------------------------------------------------- conversion
+def volume_args(volume, start=0):
+    """A constant percentage or ordered [source seconds, percentage] points."""
+    if not isinstance(volume, list):
+        return [] if volume == 100 else ["-af", f"volume={volume / 100:g}"]
+    # Sum clamped ramps. Outside the marked range, hold the nearest endpoint
+    # so that export padding doesn't move the fade or jump back to full level.
+    terms = [str(volume[0][1] / 100)]
+    for (a, left), (b, right) in zip(volume, volume[1:]):
+        if right != left and b > a:
+            offset = a - (start or 0)
+            terms.append(f"({(right-left)/100})*clip((t-({offset}))/{b-a},0,1)")
+    expression = "+".join(terms)
+    return ["-af", f"asetnsamples=n=128:p=0,volume='{expression}':eval=frame"]
+
+
 def convert_audio(src: str, dst: str, fmt: str, bitrate: str, ffmpeg: str,
-                  info: dict | None = None, t0=None, t1=None) -> str:
+                  info: dict | None = None, t0=None, t1=None, volume=100) -> str:
     """Transcode src to dst in the target format (trim + title/artist tags)."""
     _run_ffmpeg([ffmpeg, "-v", "error", "-y", "-i", src, *_trim_args(t0, t1), "-vn",
-                 "-map_metadata", "-1", *_meta_args(info, fmt), *_codec_args(fmt, bitrate), dst])
+                 "-map_metadata", "-1", *volume_args(volume), *_meta_args(info, fmt), *_codec_args(fmt, bitrate), dst])
     return dst
 
 
@@ -366,7 +389,7 @@ BGM_MARGIN_SEC = 6
 
 def filter_bgm(src: str, dst: str, fmt: str, bitrate: str, ffmpeg: str, quality: str = "best",
                info: dict | None = None, t0=None, t1=None,
-               log=print, progress=lambda p, t: None, denoise: bool = False) -> str:
+               log=print, progress=lambda p, t: None, denoise: bool = False, volume=100) -> str:
     """Remove background music (and other non-voice sound) from src; write voice only to dst.
 
     Uses Demucs source separation and keeps the 'vocals' stem. The audio is STREAMED:
@@ -390,7 +413,7 @@ def filter_bgm(src: str, dst: str, fmt: str, bitrate: str, ffmpeg: str, quality:
                             "-f", "f32le", "-ac", "2", "-ar", str(sr), "-"],
                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **_no_window())
     enc = subprocess.Popen([ffmpeg, "-v", "error", "-y", "-f", "f32le", "-ac", "2", "-ar", str(sr),
-                            "-i", "-", *_meta_args(info, fmt), *_codec_args(fmt, bitrate), dst],
+                            "-i", "-", *volume_args(volume, t0), *_meta_args(info, fmt), *_codec_args(fmt, bitrate), dst],
                            stdin=subprocess.PIPE, stderr=subprocess.PIPE, **_no_window())
     separate = engine.separate
     if denoise:
@@ -611,15 +634,18 @@ def open_signin_window() -> str:
     proc = subprocess.Popen([exe, f"--user-data-dir={SIGNIN_PROFILE_DIR}", f"--remote-debugging-port={port}",
                              "--remote-debugging-address=127.0.0.1", "--no-first-run",
                              "--no-default-browser-check", "--new-window", SIGNIN_URL])
-    _signin_state.update(port=port, proc=proc)
     for _ in range(40):
         try:
             _devtools_json(port, "/json/version")
-            break
         except Exception:
+            if proc.poll() is not None:
+                break
             time.sleep(0.25)
-    return (f"opened {os.path.basename(exe)} - log in to YouTube in that window "
-            "(stays logged in next time), then press 'Save sign-in'")
+            continue
+        _signin_state.update(port=port, proc=proc)
+        return f"opened {os.path.basename(exe)} - finish signing in to YouTube in that window"
+    raise RuntimeError("Could not connect to the sign-in window. Close the separate YtubeCatcher "
+                       "sign-in browser, leave your regular browser open, then choose Sign in again.")
 
 
 def _ws_call(ws_url: str, method: str, params: dict | None = None, timeout: float = 15.0) -> dict:
@@ -817,7 +843,7 @@ def dump_audio(inputs, out_dir, fmt="mp3", bitrate="192", start=None, end=None,
                playlist=False, voice_only=False, quality="best", keep_original=False,
                combine=False, gap=0.5, keep_clips=False, timeline=None, pad=0.0, denoise=False,
                cookies_browser=None, cookies_file=None,
-               log=print, progress=lambda pct, text: None) -> list[str]:
+               log=print, progress=lambda pct, text: None, clip_volumes=None) -> list[str]:
     """Process each input line: a YouTube/any yt-dlp URL or a local audio/video file,
     optionally followed by time ranges ('URL 6:57-7:02 12:10-12:30').
 
@@ -861,14 +887,15 @@ def dump_audio(inputs, out_dir, fmt="mp3", bitrate="192", start=None, end=None,
     def finish(src: str, stem: str, info: dict | None, is_download: bool, ranges):
         """src -> final file(s) in out_dir (or WAV pieces when combining)."""
         stems_seen.append(stem)
-        for a, b in ranges:
+        for index, (a, b) in enumerate(ranges):
+            volume = clip_volumes[index] if clip_volumes else 100
             tag, t0, t1 = padded(a, b)
             if combine:
                 piece = os.path.join(tmp_dir, f"piece{len(pieces):04d}.wav")
                 if voice_only:
-                    filter_bgm(src, piece, "wav", "0", ffmpeg, quality, None, t0, t1, log, progress, denoise)
+                    filter_bgm(src, piece, "wav", "0", ffmpeg, quality, None, t0, t1, log, progress, denoise, volume)
                 else:
-                    convert_audio(src, piece, "wav", "0", ffmpeg, None, t0, t1)
+                    convert_audio(src, piece, "wav", "0", ffmpeg, None, t0, t1, volume)
                 pieces.append((piece, stem))
                 log(f"   clip ready: {stem}{tag}")
                 if keep_clips:
@@ -880,18 +907,18 @@ def dump_audio(inputs, out_dir, fmt="mp3", bitrate="192", start=None, end=None,
             mix_dst = os.path.join(out_dir, f"{stem}{tag}.{fmt}")
             if voice_only:
                 voice_dst = _unique(os.path.join(out_dir, f"{stem}{tag}{VOICE_TAG}.{fmt}"))
-                filter_bgm(src, voice_dst, fmt, bitrate, ffmpeg, quality, info, t0, t1, log, progress, denoise)
+                filter_bgm(src, voice_dst, fmt, bitrate, ffmpeg, quality, info, t0, t1, log, progress, denoise, volume)
                 produced.append(voice_dst)
                 log(f"   saved: {os.path.basename(voice_dst)}")
                 if keep_original and is_download:
                     mix_dst = _unique(mix_dst)
-                    convert_audio(src, mix_dst, fmt, bitrate, ffmpeg, info, t0, t1)
+                    convert_audio(src, mix_dst, fmt, bitrate, ffmpeg, info, t0, t1, volume)
                     produced.append(mix_dst)
                     log(f"   saved: {os.path.basename(mix_dst)}")
             else:
                 mix_dst = _unique(mix_dst)
                 progress(100, "Converting audio...")
-                convert_audio(src, mix_dst, fmt, bitrate, ffmpeg, info, t0, t1)
+                convert_audio(src, mix_dst, fmt, bitrate, ffmpeg, info, t0, t1, volume)
                 produced.append(mix_dst)
                 log(f"   saved: {os.path.basename(mix_dst)}")
 
@@ -978,6 +1005,193 @@ def dump_audio(inputs, out_dir, fmt="mp3", bitrate="192", start=None, end=None,
     return produced
 
 
+def dump_channels(inputs, out_dir, preset="persons", fmt="mp3", bitrate="192", multitrack=False,
+                  num_speakers=None, trimmed=False,
+                  start=None, end=None, playlist=False, combine=False, gap=0.5,
+                  timeline=None, pad=0.0, cookies_browser=None, cookies_file=None,
+                  log=print, progress=lambda pct, text: None, clip_volumes=None) -> list[str]:
+    """Split each input (YouTube URL or local file) into multiple sound-source / per-person channels.
+
+    Supports all presets in channelsplit.PRESETS (By Person auto/fixed, Speech/Music/SFX,
+    2-3 Overlapping Speakers, 4-Stem/6-Stem Demucs, Vocals/Instrumental).
+    Saves one file per channel (or trimmed speaking-only files when trimmed=True,
+    or a multi-track .mka when multitrack=True)."""
+    import channelsplit
+    ffmpeg = find_ffmpeg()
+    if not ffmpeg:
+        raise RuntimeError("ffmpeg not found. Run run.bat (installs imageio-ffmpeg) or install ffmpeg.")
+    ok, reason = channelsplit.preset_available(preset)
+    if not ok:
+        raise RuntimeError(reason)
+
+    out_dir = os.path.abspath(out_dir)
+    os.makedirs(out_dir, exist_ok=True)
+    tmp_dir = os.path.join(out_dir, ".ytubecatcher_ch_tmp")
+    os.makedirs(tmp_dir, exist_ok=True)
+    default_ranges = [(start, end)] if (start or end) else [(None, None)]
+    timeline = timeline or []
+    pad = max(0.0, float(pad or 0))
+
+    def padded(a, b):
+        if not a and not b:
+            return "", None, None
+        t0, t1 = parse_time(a), parse_time(b)
+        tag = _range_tag(a, b)
+        if t0 is not None:
+            t0 = max(0.0, t0 - pad)
+        if t1 is not None:
+            t1 = t1 + pad
+        return tag, t0, t1
+
+    produced: list[str] = []
+    # For combine=True: ch_name -> list of wav paths across clips
+    combined_by_ch: dict[str, list[str]] = {}
+    stems_seen: list[str] = []
+    clip_counter = [0]
+
+    def finish(src: str, stem: str, info: dict | None, ranges):
+        stems_seen.append(stem)
+        artist = (info or {}).get("uploader") or (info or {}).get("channel") or ""
+        n_ranges = max(1, len(ranges))
+        for index, (a, b) in enumerate(ranges):
+            tag, t0, t1 = padded(a, b)
+            volume = clip_volumes[index] if clip_volumes and index < len(clip_volumes) else 100
+            clip_dir = os.path.join(tmp_dir, f"seg_{clip_counter[0]:04d}")
+            clip_counter[0] += 1
+
+            # If a custom clip volume curve is set, pre-render that range to a temp WAV first
+            sep_src = src
+            sep_t0, sep_t1 = t0, t1
+            if volume != 100:
+                vol_wav = os.path.join(clip_dir, "_vol.wav")
+                os.makedirs(clip_dir, exist_ok=True)
+                convert_audio(src, vol_wav, "wav", "0", ffmpeg, None, t0, t1, volume)
+                sep_src, sep_t0, sep_t1 = vol_wav, None, None
+
+            def p_seg(frac, text, idx=index):
+                pct = ((idx + frac) / n_ranges) * 100.0
+                progress(min(99.0, pct), text)
+
+            res = channelsplit.separate_to_dir(
+                sep_src, clip_dir, preset=preset, t0=sep_t0, t1=sep_t1,
+                num_speakers=num_speakers, ffmpeg=ffmpeg, progress=p_seg, log=log,
+            )
+            if combine and n_ranges > 1:
+                for ch in res["channels"]:
+                    combined_by_ch.setdefault(ch["name"], []).append(ch["wav"])
+                log(f"   channels ready: {stem}{tag}")
+                continue
+            if multitrack:
+                dst = channelsplit.export_multitrack(res, out_dir, stem, tag=tag, bitrate=bitrate, ffmpeg=ffmpeg)
+                produced.append(dst)
+                log(f"   saved: {os.path.basename(dst)}")
+            elif trimmed and res.get("has_persons"):
+                files = channelsplit.export_trimmed_channels(
+                    res, out_dir, stem, fmt=fmt, bitrate=bitrate, tag=tag, ffmpeg=ffmpeg, artist=artist
+                )
+                produced.extend(files)
+                for f in files:
+                    log(f"   saved: {os.path.basename(f)}")
+            else:
+                files = channelsplit.export_separate_channels(
+                    res, out_dir, stem, fmt=fmt, bitrate=bitrate, tag=tag, ffmpeg=ffmpeg, artist=artist
+                )
+                produced.extend(files)
+                for f in files:
+                    log(f"   saved: {os.path.basename(f)}")
+
+    jobs = []
+    for i, item in enumerate(inputs):
+        src, ranges = parse_input_line(item)
+        if not src:
+            continue
+        if not ranges:
+            ranges = [(a, b) for idx, a, b in timeline if idx is None or idx == i]
+        jobs.append((src, ranges or default_ranges))
+
+    try:
+        ydl = None
+        for src, ranges in jobs:
+            if os.path.isfile(src):
+                log(f"==> {src}")
+                finish(src, os.path.splitext(os.path.basename(src))[0], None, ranges)
+                continue
+            if ydl is None:
+                import yt_dlp
+
+                class _Logger:
+                    def debug(self, msg):
+                        if not msg.startswith("[debug]") and not msg.startswith("[download]"):
+                            log(msg)
+                    info = debug
+                    def warning(self, msg): log("WARN: " + msg)
+                    def error(self, msg): log("ERROR: " + msg)
+
+                def hook(d):
+                    if d["status"] == "downloading":
+                        total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
+                        done = d.get("downloaded_bytes", 0)
+                        pct = done * 100 / total if total else 0
+                        speed = d.get("_speed_str", "").strip()
+                        name = os.path.basename(d.get("filename", ""))
+                        progress(pct * 0.2, f"Downloading {name[:50]}  {pct:5.1f}%  {speed}")
+
+                ydl = yt_dlp.YoutubeDL({
+                    "format": "bestaudio/best",
+                    "outtmpl": os.path.join(tmp_dir, "%(title)s [%(id)s].%(ext)s"),
+                    "noplaylist": not playlist,
+                    "ignoreerrors": playlist,
+                    "windowsfilenames": True,
+                    "ffmpeg_location": ffmpeg,
+                    "progress_hooks": [hook],
+                    "logger": _Logger(),
+                    "noprogress": True,
+                    **cookie_opts(cookies_browser, cookies_file, log=log),
+                })
+            log(f"==> {src}")
+            info = ydl.extract_info(src, download=True)
+            if not info:
+                log("   (nothing downloaded)")
+                continue
+            for e in info.get("entries") or [info]:
+                for rd in (e or {}).get("requested_downloads") or []:
+                    fp = rd.get("filepath")
+                    if fp and os.path.exists(fp):
+                        finish(fp, os.path.splitext(os.path.basename(fp))[0], e, ranges)
+                        os.remove(fp)
+
+        if combine and combined_by_ch:
+            progress(96, "Combining clips per channel...")
+            uniq = list(dict.fromkeys(stems_seen))
+            n_clips = len(next(iter(combined_by_ch.values())))
+            if len(uniq) == 1:
+                base_name = f"{uniq[0]} ({n_clips} clips)"
+            else:
+                import time
+                base_name = f"combined {time.strftime('%Y%m%d-%H%M%S')} ({n_clips} clips)"
+            if multitrack:
+                merged_wavs = []
+                for ch_name, wavs in combined_by_ch.items():
+                    mw = os.path.join(tmp_dir, f"_merged_{len(merged_wavs)}.wav")
+                    combine_clips(wavs, mw, "wav", "0", ffmpeg, gap)
+                    merged_wavs.append({"name": ch_name, "wav": mw})
+                dst = channelsplit.export_multitrack({"channels": merged_wavs}, out_dir, base_name,
+                                                     bitrate=bitrate, ffmpeg=ffmpeg)
+                produced.append(dst)
+                log(f"   saved: {os.path.basename(dst)}")
+            else:
+                for ch_name, wavs in combined_by_ch.items():
+                    dst = _unique(os.path.join(out_dir, f"{base_name} ({ch_name}).{fmt}"))
+                    combine_clips(wavs, dst, fmt, bitrate, ffmpeg, gap)
+                    produced.append(dst)
+                    log(f"   saved: {os.path.basename(dst)}")
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    progress(100, f"Done - {len(produced)} file(s)")
+    return produced
+
+
 
 # --------------------------------------------------------------------------- video mode
 def _video_size(ffmpeg: str, src: str):
@@ -997,10 +1211,11 @@ def _ffmpeg_video_out(size=None) -> list[str]:
                    "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"]
 
 
-def cut_video(src: str, dst: str, ffmpeg: str, t0=None, t1=None, size=None) -> str:
+def cut_video(src: str, dst: str, ffmpeg: str, t0=None, t1=None, size=None, volume=100) -> str:
     """Frame-accurate clip (re-encoded); with no range, a plain remux/re-encode to mp4."""
     trim = (["-ss", str(t0)] if t0 else []) + (["-to", str(t1)] if t1 is not None else [])
-    _run_ffmpeg([ffmpeg, "-v", "error", "-y", *trim, "-i", src, *_ffmpeg_video_out(size), dst])
+    _run_ffmpeg([ffmpeg, "-v", "error", "-y", *trim, "-i", src, *volume_args(volume, t0),
+                 *_ffmpeg_video_out(size), dst])
     return dst
 
 
@@ -1036,9 +1251,11 @@ def combine_videos(pieces: list[str], dst: str, ffmpeg: str, gap: float = 0.5) -
 
 def dump_video(inputs, out_dir, resolution="best", start=None, end=None, playlist=False,
                combine=False, gap=0.5, keep_clips=False, timeline=None, pad=0.0,
-               cookies_browser=None, cookies_file=None,
-               log=print, progress=lambda pct, text: None) -> list[str]:
-    """Video mode: download as MP4 (or take local files), cut the ranges, optionally combine."""
+               cookies_browser=None, cookies_file=None, transform=None,
+               log=print, progress=lambda pct, text: None, clip_volumes=None) -> list[str]:
+    """Video mode: download as MP4 (or take local files), cut the ranges, optionally combine.
+
+    transform(src, dst, t0, t1), if given, writes each cut in place of cut_video (e.g. ClearZoom)."""
     ffmpeg = find_ffmpeg()
     if not ffmpeg:
         raise RuntimeError("ffmpeg not found. Run run.bat (installs imageio-ffmpeg) or install ffmpeg.")
@@ -1055,9 +1272,16 @@ def dump_video(inputs, out_dir, resolution="best", start=None, end=None, playlis
     pieces: list[tuple[str, str]] = []
     stems_seen: list[str] = []
 
+    def cut(src, dst, t0, t1, volume):
+        if transform:
+            options = {"volume": volume} if volume != 100 else {}
+            return transform(src, dst, t0, t1, **options)
+        return cut_video(src, dst, ffmpeg, t0, t1, volume=volume)
+
     def finish(src: str, stem: str, is_download: bool, ranges):
         stems_seen.append(stem)
-        for a, b in ranges:
+        for index, (a, b) in enumerate(ranges):
+            volume = clip_volumes[index] if clip_volumes else 100
             tag, t0, t1 = "", None, None
             if a or b:
                 t0, t1 = parse_time(a), parse_time(b)
@@ -1069,7 +1293,7 @@ def dump_video(inputs, out_dir, resolution="best", start=None, end=None, playlis
             if combine:
                 piece = os.path.join(tmp_dir, f"vpiece{len(pieces):04d}.mp4")
                 progress(100, f"Cutting {stem}{tag}...")
-                cut_video(src, piece, ffmpeg, t0, t1)
+                cut(src, piece, t0, t1, volume)
                 pieces.append((piece, stem))
                 log(f"   clip ready: {stem}{tag}")
                 if keep_clips:
@@ -1079,11 +1303,11 @@ def dump_video(inputs, out_dir, resolution="best", start=None, end=None, playlis
                     log(f"   saved: {os.path.basename(dst)}")
                 continue
             dst = _unique(os.path.join(out_dir, f"{stem}{tag}.mp4"))
-            if not tag and is_download and src.lower().endswith(".mp4"):
+            if volume == 100 and not tag and is_download and src.lower().endswith(".mp4") and not transform:
                 shutil.move(src, dst)                # whole video: keep the original stream
             else:
                 progress(100, f"Cutting {stem}{tag}..." if tag else f"Converting {stem} to mp4...")
-                cut_video(src, dst, ffmpeg, t0, t1)
+                cut(src, dst, t0, t1, volume)
             produced.append(dst)
             log(f"   saved: {os.path.basename(dst)}")
 
@@ -2171,6 +2395,15 @@ def main():
     ap.add_argument("--playlist", action="store_true", help="download every video in a playlist URL")
     ap.add_argument("--filter-bgm", "--voice-only", "--vocals-only", dest="voice", action="store_true",
                     help="remove background music, keep voice only (needs Demucs)")
+    ap.add_argument("--channels", metavar="PRESET",
+                    help="split into channels by person or source: persons, persons_raw, sources, all, "
+                         "speakers2, speakers3, speakers3_all, stems4, stems6, vocals2")
+    ap.add_argument("--speakers", type=int, default=None,
+                    help="with --channels persons/persons_raw, exact number of people (default: auto)")
+    ap.add_argument("--trimmed", action="store_true",
+                    help="with --channels persons/persons_raw, trim silences to keep only each person's speech")
+    ap.add_argument("--multitrack", action="store_true",
+                    help="with --channels, pack all channels into a single multi-track .mka file")
     ap.add_argument("--quality", default=default_quality(), choices=list(QUALITY_MODELS),
                     help="BGM filter engine: best=BS-RoFormer (default, cleanest), fast=Demucs (more bleed)")
     ap.add_argument("--keep-original", action="store_true", help="with --filter-bgm, also save the original mix")
@@ -2208,6 +2441,16 @@ def main():
             tl_text = f.read()
     timeline = parse_timeline(tl_text.replace(",", "\n") if "\n" not in tl_text else tl_text)
 
+    if a.channels:
+        files = dump_channels(a.inputs, a.out, preset=a.channels, fmt=a.format, bitrate=a.bitrate,
+                              multitrack=a.multitrack, num_speakers=a.speakers, trimmed=a.trimmed,
+                              start=a.start, end=a.end, playlist=a.playlist,
+                              combine=a.combine, gap=a.gap, timeline=timeline, pad=a.pad,
+                              progress=prog, **cookies)
+        print("\nSaved:")
+        for f in files:
+            print("  " + f)
+        return
     if a.video:
         files = dump_video(a.inputs, a.out, a.res, a.start, a.end, a.playlist, combine=a.combine, gap=a.gap,
                            keep_clips=a.keep_clips, timeline=timeline, pad=a.pad, progress=prog, **cookies)
