@@ -43,7 +43,7 @@ if (Test-Path $Build) { Remove-Item $Build -Recurse -Force }
 New-Item -ItemType Directory -Force $Stage | Out-Null
 
 & (Join-Path $Root ".venv\Scripts\python.exe") (Join-Path $PSScriptRoot "make_icon.py") | Out-Null
-foreach ($f in "ytubeviewer.py", "ytubecatcher.py", "clearzoom.py", "realbasicvsr.py", "channelsplit.py", "sepmodels.py", "diarize.py", "install_vocals.bat", "install_clearzoom.bat", "requirements.txt", "README.md", "libmpv-2.dll") {
+foreach ($f in "ytubeviewer.py", "ytubecatcher.py", "clearzoom.py", "realbasicvsr.py", "videomotion.py", "bgmmusic.py", "channelsplit.py", "sepmodels.py", "diarize.py", "install_vocals.bat", "install_clearzoom.bat", "requirements.txt", "README.md", "libmpv-2.dll") {
     Copy-Item (Join-Path $Root $f) $Stage
 }
 Copy-Item (Join-Path $PSScriptRoot "ytubecatcher.ico") $Stage
@@ -68,7 +68,7 @@ Native $Py -m pip install --disable-pip-version-check --no-warn-script-location 
 Native $Py -m pip install --disable-pip-version-check --no-warn-script-location -q -r (Join-Path $Stage "requirements.txt")
 if ($LASTEXITCODE -ne 0) { throw "pip install failed" }
 # import the staged app the way the shortcut runs it (it puts libmpv-2.dll on the DLL path)
-Native $Py -c "import sys; sys.path.insert(0, r'$Stage'); import ytubeviewer as v, clearzoom; m, e = v.import_mpv(); assert m, e; import tkinter, yt_dlp, PIL, imageio_ffmpeg; tkinter.Tcl(); print('runtime OK - libmpv, tkinter, ffmpeg; yt-dlp', yt_dlp.version.__version__)"
+Native $Py -c "import sys; sys.path.insert(0, r'$Stage'); import ytubeviewer as v, clearzoom, videomotion, bgmmusic; m, e = v.import_mpv(); assert m, e; import tkinter, yt_dlp, PIL, imageio_ffmpeg; tkinter.Tcl(); print('runtime OK - libmpv, tkinter, ffmpeg; yt-dlp', yt_dlp.version.__version__)"
 if ($LASTEXITCODE -ne 0) { throw "runtime self-test failed" }
 Get-ChildItem $Runtime -Recurse -Directory -Filter __pycache__ | Remove-Item -Recurse -Force
 

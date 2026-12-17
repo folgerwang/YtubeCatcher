@@ -68,7 +68,23 @@ Zoom into part of the picture, such as a player, a face or a scoreboard, and let
 
 Pick the model in the options menu (▾): *RealBasicVSR (video, sharpest)*, the default, a video model that lines up neighbouring frames and pools their detail, so player outlines and shirt numbers come out crisp and steady even from compressed footage (about 1.3 frames/s for a 2x zoom of 1080p on an RTX 4090); *RealESRNet (clear, natural)*, faithful but close to a plain stretch; *general (fast)*, about 10 times faster but smoother and more "painted"; *x4plus*, a GAN model that invents more texture; or *anime*. While the video is paused, the player shows the frame upscaled by the chosen model. The first export installs PyTorch (one time, about 3 GB, or `install_clearzoom.bat`), which is skipped if the BGM filter is already installed. The model itself (17–148 MB) is downloaded on first use. Key frames are saved per video, like clips. Click the ClearZoom chip to switch the zoom off without losing them.
 
-**Enhance** (the chip next to ClearZoom, for *Video*) runs the same model over every frame, zoomed or not, and saves at the source resolution: the model upscales 4x and the result is shrunk back, which cleans up compression and sharpens edges. It is slow (a few seconds per 1080p frame on an RTX 4090), so it suits highlight clips more than whole games.
+**Enhance** (inside *Options ▾* for *Video* / *Slow-Mo*) runs the same model over every frame, zoomed or not, and saves at the source resolution: the model upscales 4x and the result is shrunk back, which cleans up compression and sharpens edges. It is slow (a few seconds per 1080p frame on an RTX 4090), so it suits highlight clips more than whole games.
+
+### Slow-Mo mode: AI motion deblur + smooth slow motion
+
+Switch **Format** to **Slow-Mo** to export clips (or whole videos) at **0.5x**, **0.25x**, **0.2x**, or **0.1x** speed with AI motion-blur reduction and fluid frame interpolation:
+
+- **Deblur** *(on by default)* — runs **NAFNet-REDS** (or **NAFNet-GoPro** / **Fast** in *Options ▾*) on each source frame before slow motion to remove real camera/action motion blur so fast-moving players, hands, and text stay sharp when slowed down. Also available for normal 1x exports under *Video → Options ▾ → AI Deblur*.
+- **Smooth AI** *(on by default)* — runs **RIFE v4.26** AI frame interpolation with automatic scene-cut protection to generate crisp intermediate frames at native framerate instead of choppy frame repeats or ghosted blending.
+- **Audio & ClearZoom** — slows audio cleanly (or mute it in *Options ▾*), and combines in a single pass with **ClearZoom** keyframes and **Custom Audio Mixes**. Models download automatically into `models/` on first use.
+
+### AI BGM Studio: local soccer & highlight music generation
+
+Click **AI BGM** in **Video** or **Slow-Mo** export mode to compose original stereo background music locally with **Meta MusicGen Stereo** (runs on your GPU with no API key or login):
+
+- **Soccer presets** — *Soccer: Stadium Anthem*, *Goal Hype (EDM)*, *Slow-Mo Epic*, *Freestyle / Samba*, *Champions Final*, *Street / Hip-Hop*, or any custom prompt you type.
+- **Generate, Listen & Mix** — click **Generate** to compose a fresh track sized to your clip (including stretched slow-motion length at full musical tempo), preview with **Listen**, save standalone with **Save WAV**, and balance **Music %** vs **Original %** sliders before clicking **Extract**.
+- **Auto-generate on Extract** — if **Include in export** is on and you haven't generated a track yet, **Extract** composes and mixes the BGM automatically with lossless video stream copy (`-c:v copy`).
 
 ### Clips and one-click extraction
 
@@ -200,6 +216,8 @@ run.bat URL --cookies youtube_cookies.txt                      (download signed 
 ytubeviewer.py      the app (player, clips, extract, sign-in)
 ytubecatcher.py     the engine: download, cut, BGM filter, combine; also the classic window and the CLI
 clearzoom.py        ClearZoom: key-framed zoom + Real-ESRGAN upscaling (run by the app as a child process)
+videomotion.py      AI motion deblurring (NAFNet-REDS/GoPro) & smooth slow-motion frame interpolation (RIFE v4.26)
+bgmmusic.py         local AI soccer/highlight BGM music generator (Meta MusicGen Stereo) & video mixer
 channelsplit.py     multi-channel sound source & speaker separation, live mpv mixer helpers, export
 diarize.py          neural speaker diarization & per-person voice splitting (pyannote-seg3 + WeSpeaker)
 sepmodels.py        pure-PyTorch TIGER, TIGER-DnR and SepFormer inference models

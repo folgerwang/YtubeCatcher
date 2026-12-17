@@ -322,18 +322,30 @@ def _no_window() -> dict:
 
 def render(src: str, dst: str, keys: list, t0: float | None = None, t1: float | None = None,
            model: str = "video", ffmpeg: str | None = None, log=print, progress=lambda f, text: None,
-           enhance: bool = False, volume: int | list = 100) -> str:
-    """Write dst = src[t0:t1] where every frame shows the key-framed rectangle, upscaled to full size.
-    enhance: also restore the frames that are not zoomed (no keys = the whole video, at its own size:
-    the model upscales 4x and the result is shrunk back, which cleans up compression and sharpens)."""
+           enhance: bool = False, volume: int | list = 100,
+           deblur: bool = False, deblur_model: str = "reds",
+           speed: float = 1.0, rife: bool = True, mute_audio: bool = False) -> str:
+    """Write dst = src[t0:t1] with optional AI motion deblur, ClearZoom/Enhance, and AI slow-motion (RIFE).
+
+    Pipeline order (all single-pass in memory, no intermediate re-encode):
+      1. AI Motion Deblur (NAFNet) on source frames — strips shutter/action blur before tracking/slow-mo.
+      2. ClearZoom / Enhance (RealBasicVSR / Real-ESRGAN) if keys or enhance are enabled.
+      3. Slow-Motion (RIFE v4.26 AI frame interpolation or nearest-frame) when speed < 1.0.
+    """
     import numpy as np
-    if ffmpeg is None:
+    if HERE not in sys.path:
         sys.path.insert(0, HERE)
+    if ffmpeg is None:
         import ytubecatcher as yc
         ffmpeg = yc.find_ffmpeg()
     if not ffmpeg:
         raise RuntimeError("ffmpeg not found")
     keys = sorted([float(k[0]), *clamp_rect(float(k[1]), float(k[2]), float(k[3]))] for k in keys)
+    speed = max(0.05, min(1.0, float(speed or 1.0)))
+    use_upscaler = bool(keys) or bool(enhance)
+    use_deblur = bool(deblur)
+    use_slowmo = speed < 0.999
+    use_rife = use_slowmo and bool(rife)
     W, H, fps_s, fps = _probe(ffmpeg, src)
     out_w, out_h = W - W % 2, H - H % 2
     start = float(t0 or 0.0)
@@ -345,21 +357,60 @@ def render(src: str, dst: str, keys: list, t0: float | None = None, t1: float | 
         dm = re.search(rb"Duration: (\d+):(\d+):([\d.]+)", r.stderr)
         total = max(1, int(((int(dm.group(1)) * 3600 + int(dm.group(2)) * 60 + float(dm.group(3))) - start) * fps)
                     if dm else 1)
-    up = Upscaler(model, log)
-    log(f"ClearZoom: {W}x{H} @ {fps:.3f} fps, {len(keys)} key frame(s), {up.label}"
-        + (", enhancing every frame" if enhance else ""))
+    out_total = max(1, int(round(total / speed))) if use_slowmo else total
+
+    vm = None
+    deblurrer = None
+    interp = None
+    if use_deblur or use_slowmo:
+        import videomotion as vm
+    if use_deblur:
+        progress(0.01, "Loading AI motion deblur model...")
+        deblurrer = vm.Deblurrer(deblur_model, log)
+    up = None
+    if use_upscaler:
+        progress(0.02, "Loading ClearZoom model...")
+        up = Upscaler(model, log)
+    if use_rife:
+        progress(0.03, "Loading RIFE slow-motion model...")
+        interp = vm.Interpolator(log)
+
+    parts_desc = []
+    if use_slowmo:
+        parts_desc.append(f"Slow-Mo {speed:g}x" + (f" ({interp.label})" if interp else " (step)"))
+    if deblurrer:
+        parts_desc.append(f"Deblur ({deblurrer.label})")
+    if up:
+        parts_desc.append(f"ClearZoom ({up.label})" + (" + Enhance" if enhance else ""))
+    stage_name = (" + ".join(
+        (["Slow-Mo"] if use_slowmo else [])
+        + (["Deblur"] if deblurrer else [])
+        + (["ClearZoom"] if keys else (["Enhance"] if enhance else []))
+    )) or "Video"
+    log(f"{stage_name}: {W}x{H} @ {fps:.3f} fps — " + ", ".join(parts_desc))
 
     dec = subprocess.Popen([ffmpeg, "-v", "error", *trim, "-i", src, "-map", "0:v:0", "-vf", f"fps={fps_s}",
                             "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
                            stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, **_no_window())
     from ytubecatcher import volume_args
-    audio_filter = volume_args(volume, t0)
-    enc = subprocess.Popen([ffmpeg, "-v", "error", "-y",
-                            "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{out_w}x{out_h}", "-r", fps_s, "-i", "-",
-                            *trim, "-i", src, "-map", "0:v:0", "-map", "1:a:0?",
-                            "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-pix_fmt", "yuv420p",
-                            *audio_filter, "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-shortest", dst],
-                           stdin=subprocess.PIPE, stderr=subprocess.PIPE, **_no_window())
+    vol_a = volume_args(volume, t0)
+    if vm is not None:
+        audio_opts = vm.combine_audio_args(vol_a, speed=speed, mute=mute_audio)
+    else:
+        audio_opts = ["-an"] if mute_audio else vol_a
+    if audio_opts == ["-an"]:
+        enc_cmd = [ffmpeg, "-v", "error", "-y",
+                   "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{out_w}x{out_h}", "-r", fps_s, "-i", "-",
+                   "-map", "0:v:0", "-an",
+                   "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-pix_fmt", "yuv420p",
+                   "-movflags", "+faststart", dst]
+    else:
+        enc_cmd = [ffmpeg, "-v", "error", "-y",
+                   "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{out_w}x{out_h}", "-r", fps_s, "-i", "-",
+                   *trim, "-i", src, "-map", "0:v:0", "-map", "1:a:0?",
+                   "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-pix_fmt", "yuv420p",
+                   *audio_opts, "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-shortest", dst]
+    enc = subprocess.Popen(enc_cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE, **_no_window())
     enc_err = []
     threading.Thread(target=lambda: enc_err.append(enc.stderr.read()), daemon=True).start()
     frames: queue.Queue = queue.Queue(maxsize=8)
@@ -375,15 +426,23 @@ def render(src: str, dst: str, keys: list, t0: float | None = None, t1: float | 
     threading.Thread(target=reader, daemon=True).start()
     k = 0
     try:
-        src_frames = _until_none(frames)
-        rect = lambda i: rect_at(keys, start + i / fps) or (0.0, 0.0, 1.0)  # noqa: E731
-        outs = (_video_frames(up, src_frames, rect, W, H, out_w, out_h, enhance=enhance) if up.vsr else
-                (zoom_frame(up, fr, rect(i), out_w, out_h, enhance) for i, fr in enumerate(src_frames)))
-        for out in outs:
+        stream = _until_none(frames)
+        if deblurrer is not None:
+            stream = (deblurrer.deblur_frame(fr) for fr in stream)
+        if up is not None:
+            rect = lambda i: rect_at(keys, start + i / fps) or (0.0, 0.0, 1.0)  # noqa: E731
+            stream = (_video_frames(up, stream, rect, W, H, out_w, out_h, enhance=enhance) if up.vsr else
+                      (zoom_frame(up, fr, rect(i), out_w, out_h, enhance) for i, fr in enumerate(stream)))
+        elif (W, H) != (out_w, out_h):
+            stream = (fr[:out_h, :out_w] for fr in stream)
+        if use_slowmo and vm is not None:
+            stream = vm.slowmo_stream(stream, speed=speed, interp=interp)
+        step_prog = 1 if (deblurrer is not None or up is not None) else 5
+        for out in stream:
             enc.stdin.write(np.ascontiguousarray(out).tobytes())
             k += 1
-            if k % 5 == 0:
-                progress(min(1.0, k / total), f"ClearZoom frame {k}/{total}")
+            if k == 1 or k % step_prog == 0:
+                progress(min(0.99, k / out_total), f"{stage_name} frame {k}/{out_total}")
         enc.stdin.close()
         if enc.wait() != 0:
             raise RuntimeError("encoder failed: " + (enc_err[0] if enc_err else b"").decode("utf-8", "replace")[-400:])
@@ -400,7 +459,7 @@ def render(src: str, dst: str, keys: list, t0: float | None = None, t1: float | 
         raise
     finally:
         dec.wait()
-    progress(1.0, f"ClearZoom done - {k} frames")
+    progress(1.0, f"{stage_name} done - {k} frames")
     return dst
 
 
@@ -491,7 +550,7 @@ def serve(model: str):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="ClearZoom: key-framed zoom + Real-ESRGAN upscale of a video")
+    ap = argparse.ArgumentParser(description="ClearZoom / AI Motion Deblur / AI Slow-Motion video renderer")
     ap.add_argument("--src")
     ap.add_argument("--dst")
     ap.add_argument("--keys", help='JSON [[t, x, y, w], ...] (fractions of the frame)')
@@ -500,17 +559,25 @@ def main():
     ap.add_argument("--volume", type=json.loads, default=100)
     ap.add_argument("--model", default="video", choices=sorted(MODELS))
     ap.add_argument("--enhance", action="store_true", help="also restore frames that are not zoomed")
+    ap.add_argument("--deblur", action="store_true", help="reduce motion blur with AI (NAFNet)")
+    ap.add_argument("--deblur-model", default="reds", choices=["reds", "gopro", "fast"])
+    ap.add_argument("--speed", type=float, default=1.0, help="slow-motion speed factor (< 1.0 slows down)")
+    ap.add_argument("--no-rife", action="store_true", help="disable RIFE AI frame interpolation for slow motion")
+    ap.add_argument("--mute-audio", action="store_true", help="mute audio track in exported video")
     ap.add_argument("--serve", action="store_true", help="preview server for the viewer (see serve())")
     a = ap.parse_args()
     if a.serve:
         serve(a.model)
         return
-    if not (a.src and a.dst and (a.keys or a.enhance)):
-        ap.error("--src, --dst and --keys (or --enhance) are required")
     keys = json.loads(a.keys or "[]")
+    if not (a.src and a.dst and (keys or a.enhance or a.deblur or a.speed < 0.999)):
+        ap.error("--src, --dst and at least one of --keys, --enhance, --deblur, or --speed < 1 are required")
     render(a.src, a.dst, keys, a.t0, a.t1, a.model,
            log=lambda m: print("L " + m, flush=True),
-           progress=lambda f, text: print(f"P {f:.4f} {text}", flush=True), enhance=a.enhance, volume=a.volume)
+           progress=lambda f, text: print(f"P {f:.4f} {text}", flush=True),
+           enhance=a.enhance, volume=a.volume,
+           deblur=a.deblur, deblur_model=a.deblur_model,
+           speed=a.speed, rife=(not a.no_rife), mute_audio=a.mute_audio)
 
 
 if __name__ == "__main__":

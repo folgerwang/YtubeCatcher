@@ -271,6 +271,38 @@ def clearzoom():
     return _CZ[0]
 
 
+_VM: list = []
+
+
+def videomotion_mod():
+    """The videomotion module (NAFNet AI motion deblur + RIFE v4.26 slow-mo), or None."""
+    if not _VM:
+        try:
+            if HERE not in sys.path:
+                sys.path.insert(0, HERE)
+            import videomotion as vm
+            _VM.append(vm)
+        except Exception:
+            _VM.append(None)
+    return _VM[0]
+
+
+_BM: list = []
+
+
+def bgmmusic_mod():
+    """The bgmmusic module (Meta MusicGen Stereo AI BGM generator + mixer), or None."""
+    if not _BM:
+        try:
+            if HERE not in sys.path:
+                sys.path.insert(0, HERE)
+            import bgmmusic as bm
+            _BM.append(bm)
+        except Exception:
+            _BM.append(None)
+    return _BM[0]
+
+
 _CS: list = []
 
 
@@ -1097,6 +1129,10 @@ def draw_icon(cv, name: str, cx: float, cy: float, size: float, color: str):
         for y_, kx in ((6, 9), (12, 16), (18, 10)):
             cv.create_line(P(3.5, y_, 20.5, y_), fill=color, width=w, capstyle="round")
             cv.create_oval(P(kx - 2.3, y_ - 2.3, kx + 2.3, y_ + 2.3), fill=color, outline=color)
+    elif name == "music":
+        cv.create_oval(P(3.5, 14.5, 9.5, 19.5), fill=color, outline=color)
+        cv.create_oval(P(14.5, 12.5, 20.5, 17.5), fill=color, outline=color)
+        cv.create_line(P(9, 16.5, 9, 5.5, 20, 3.5, 20, 14.5), fill=color, width=w, capstyle="round", joinstyle="round")
     elif name == "chev_r":
         cv.create_polygon(P(8.5, 5.5, 17, 12, 8.5, 18.5), fill=color, outline=color, joinstyle="round")
     elif name == "chev_d":
@@ -1681,6 +1717,18 @@ def run_gui(initial_url: str | None = None):
     ex["zoom"] = bool(ex_st.get("zoom", True))        # ClearZoom on: preview + export follow the key frames
     ex["enhance"] = bool(ex_st.get("enhance", False))  # AI-restore every frame of a Video export (slow)
     ex["zoom_model"] = ex_st.get("zoom_model") or "video"
+    ex["slow_speed"] = float(ex_st.get("slow_speed", 0.25))  # Slow-Mo export speed (0.5, 0.25, 0.2, 0.1)
+    ex["deblur"] = bool(ex_st.get("deblur", True))           # AI motion deblur (NAFNet) in Slow-Mo mode
+    ex["vid_deblur"] = bool(ex_st.get("vid_deblur", False))  # Optional AI motion deblur in 1x Video mode
+    ex["deblur_model"] = ex_st.get("deblur_model") or "reds"
+    ex["rife"] = bool(ex_st.get("rife", True))               # AI smooth slow-mo interpolation (RIFE v4.26)
+    ex["slow_mute"] = bool(ex_st.get("slow_mute", False))    # Mute slow-motion audio track
+    ex["bgm_on"] = bool(ex_st.get("bgm_on", False))          # Mix AI-generated BGM into Video / Slow-Mo exports
+    ex["bgm_preset"] = ex_st.get("bgm_preset") or "stadium"  # Default: Soccer: Stadium Anthem
+    ex["bgm_model"] = ex_st.get("bgm_model") or "small"      # small | medium
+    ex["bgm_prompt"] = str(ex_st.get("bgm_prompt") or "")
+    ex["bgm_vol"] = int(ex_st.get("bgm_vol", 55))            # 0..150 % AI BGM music level
+    ex["bgm_orig_vol"] = int(ex_st.get("bgm_orig_vol", 80))  # 0..150 % original clip audio level
     ex["ch_preset"] = ex_st.get("ch_preset") or "persons"
     if ex_st.get("ch_rev", 0) < 3 and ex["ch_preset"] in ("sources", "vocals2"):
         ex["ch_preset"] = "persons"                   # default to AI per-person + sounds separation
@@ -1752,6 +1800,90 @@ def run_gui(initial_url: str | None = None):
                                     tip="Pack all channels as selectable named tracks in one .mka file", **CH)
     mix_save_mka_chip.pack(side="left", padx=px(4))
 
+    # ---------------- AI BGM Studio (collapsible MusicGen Stereo soccer / highlight BGM panel)
+    bgm_panel = tk.Frame(card, bg=SURF)
+    tk.Frame(bgm_panel, bg=LINE, height=1).pack(fill="x", padx=px(14))
+    bm_top = tk.Frame(bgm_panel, bg=SURF)
+    bm_top.pack(fill="x", padx=px(14), pady=(px(10), px(4)))
+    icon_label(bm_top, "music", px(18), "#38bdf8", SURF).pack(side="left")
+    tk.Label(bm_top, text="AI BGM", bg=SURF, fg=TXT, font=F(11, True)).pack(side="left", padx=(px(6), px(12)))
+    bgm_preset_chip = pill_button(bm_top, "", lambda e: bgm_preset_menu(e),
+                                  tip="Choose a soccer / sports highlight style preset or Custom prompt", **CH)
+    bgm_preset_chip.pack(side="left", padx=(0, px(4)))
+    bgm_model_chip = pill_button(bm_top, "", lambda e: bgm_model_menu(e),
+                                 tip="Choose MusicGen Stereo Small (fast) or Medium (richer)", **CH)
+    bgm_model_chip.pack(side="left", padx=px(4))
+    bgm_gen_chip = pill_button(bm_top, "Generate", lambda e: start_or_cancel_bgm_gen(), bg=RED, hover="#cc0029",
+                               fg="white", parent_bg=SURF, height=30, font_size=9,
+                               tip="Generate a fresh stereo AI soccer BGM track matching your clip duration")
+    bgm_gen_chip.pack(side="left", padx=(px(6), px(4)))
+    bgm_play_chip = pill_button(bm_top, "Listen", lambda e: toggle_bgm_listen(), icon="play",
+                                tip="Preview the generated AI BGM track", **CH)
+    bgm_save_chip = pill_button(bm_top, "Save WAV", lambda e: save_bgm_wav(), icon="download",
+                                tip="Save the generated AI BGM music track to your output folder", **CH)
+    icon_button(bm_top, "close", lambda: toggle_bgm_panel(False), bg=SURF, size=28, hover=SURF2,
+                fg=SUB, tip="Hide AI BGM Studio").pack(side="right")
+    bgm_use_chip = pill_button(bm_top, "Include in export", lambda e: flip("bgm_on"),
+                               tip="Toggle mixing this AI BGM into your Video / Slow-Mo export", **CH)
+    bgm_use_chip.pack(side="right", padx=(0, px(8)))
+
+    bm_mid = tk.Frame(bgm_panel, bg=SURF)
+    bm_mid.pack(fill="x", padx=px(14), pady=(px(2), px(4)))
+    tk.Label(bm_mid, text="Prompt", bg=SURF, fg=SUB, font=F(9)).pack(side="left", padx=(px(2), px(8)))
+    bm_pbox = tk.Frame(bm_mid, bg="#2d2d2d", padx=1, pady=1)
+    bm_pbox.pack(side="left", fill="x", expand=True, padx=(0, px(12)))
+    bm_default_p = ""
+    if bgmmusic_mod():
+        bm_default_p = bgmmusic_mod().PRESETS.get(ex["bgm_preset"], ("", ""))[1]
+    bgm_prompt_var = tk.StringVar(value=ex["bgm_prompt"] or bm_default_p)
+    bgm_prompt_entry = tk.Entry(bm_pbox, textvariable=bgm_prompt_var, bg="#141414", fg=TXT, insertbackground=TXT,
+                                relief="flat", font=F(9), highlightthickness=0, bd=0)
+    bgm_prompt_entry.pack(fill="x", ipady=px(4), ipadx=px(8))
+
+    def _make_bgm_slider(parent, label, key_name, fill_col, tip_text):
+        tk.Label(parent, text=label, bg=SURF, fg=SUB, font=F(9)).pack(side="left", padx=(px(6), px(4)))
+        sw, sh = px(92), px(22)
+        cv = tk.Canvas(parent, width=sw, height=sh, bg=SURF, highlightthickness=0, bd=0, cursor="hand2")
+        cv.pack(side="left")
+        vl = tk.Label(parent, text=f"{ex[key_name]}%", bg=SURF, fg=TXT, font=F(9), width=4, anchor="w")
+        vl.pack(side="left", padx=(px(4), px(2)))
+
+        def draw_s():
+            cv.delete("all")
+            cy = sh / 2
+            pad_x = px(6)
+            frac = max(0.0, min(1.0, ex[key_name] / 150.0))
+            kx = pad_x + frac * (sw - 2 * pad_x)
+            cv.create_line(pad_x, cy, sw - pad_x, cy, fill="#3c3c3c", width=px(3), capstyle="round")
+            if frac > 0.005:
+                cv.create_line(pad_x, cy, kx, cy, fill=fill_col, width=px(3), capstyle="round")
+            r_ = px(5)
+            cv.create_oval(kx - r_, cy - r_, kx + r_, cy + r_, fill="#f1f1f1", outline="")
+            vl.configure(text=f"{ex[key_name]}%")
+
+        def scrub(e):
+            pad_x = px(6)
+            frac = max(0.0, min(1.0, (e.x - pad_x) / max(1, sw - 2 * pad_x)))
+            ex[key_name] = int(round(frac * 150 / 5) * 5)
+            draw_s()
+
+        cv.bind("<Button-1>", scrub)
+        cv.bind("<B1-Motion>", scrub)
+        cv.bind("<ButtonRelease-1>", lambda _e: persist())
+        Tooltip(cv, tip_text)
+        draw_s()
+        return draw_s
+
+    _make_bgm_slider(bm_mid, "Music", "bgm_vol", "#38bdf8", "AI BGM volume (0–150%)")
+    _make_bgm_slider(bm_mid, "Original", "bgm_orig_vol", CLIP, "Original clip audio volume (0% = BGM only)")
+
+    bm_bot = tk.Frame(bgm_panel, bg=SURF)
+    bm_bot.pack(fill="x", padx=px(14), pady=(0, px(6)))
+    bgm_prog = tk.Canvas(bm_bot, height=px(5), bg=SURF, highlightthickness=0)
+    bgm_prog.pack(side="left", fill="x", expand=True, padx=(0, px(10)))
+    bgm_status_var = tk.StringVar(value="Pick a soccer style and click Generate (or hit Extract to auto-generate).")
+    tk.Label(bm_bot, textvariable=bgm_status_var, bg=SURF, fg=SUB, font=F(9), anchor="e").pack(side="right")
+
     # ---------------- extract (the YtubeCatcher engine, built in)
     OPT_CH = dict(parent_bg=SURF, height=30, font_size=9, bold=False)
 
@@ -1770,6 +1902,8 @@ def run_gui(initial_url: str | None = None):
     mode_bar = segmented_bar(
         xr,
         (("video", "Video", lambda e: set_mode("video"), "MP4 video"),
+         ("slowmo", "Slow-Mo", lambda e: set_mode("slowmo"),
+          "Slow-motion MP4 with AI motion deblur (NAFNet) & smooth frame interpolation (RIFE)"),
          ("audio", "Audio", lambda e: set_mode("audio"), "The sound track as-is"),
          ("voice", "Voice only", lambda e: set_mode("voice"),
           "Voice with the background music removed (BGM filter)"
@@ -1783,10 +1917,20 @@ def run_gui(initial_url: str | None = None):
     _vdiv(xr).pack(side="left", padx=px(10))
     xr_opts = tk.Frame(xr, bg=SURF)
     xr_opts.pack(side="left")
+    slow_speed_chip = pill_button(xr_opts, "", lambda e: slow_speed_menu(e),
+                                  tip="Slow-motion export speed (0.5x = 2x slower, 0.25x = 4x slower)", **OPT_CH)
+    deblur_chip = pill_button(xr_opts, "Deblur", lambda e: flip("deblur"),
+                              tip="AI Motion Deblur (NAFNet): removes shutter & action motion blur from each frame before slow motion",
+                              **OPT_CH)
+    rife_chip = pill_button(xr_opts, "Smooth AI", lambda e: flip("rife"),
+                            tip="AI Frame Interpolation (RIFE v4.26): generates smooth intermediate frames for fluid slow motion",
+                            **OPT_CH)
     res_chip = pill_button(xr_opts, "", lambda e: res_menu(e), tip="Max video resolution", **OPT_CH)
     zoom_chip = pill_button(xr_opts, "ClearZoom", lambda e: flip_zoom(),
                             tip="ClearZoom: zoom into the key-framed rectangle and upscale it with Real-ESRGAN "
                                 "(set rectangles with Z)", **OPT_CH)
+    bgm_chip = pill_button(xr_opts, "AI BGM", lambda e: toggle_bgm_panel(), icon="music",
+                           tip="Generate & mix AI soccer / highlight BGM music (MusicGen Stereo)", **OPT_CH)
     ch_preset_chip = pill_button(xr_opts, "", lambda e: mix_preset_menu(e),
                                  tip="Choose how voices or sound sources are separated", **OPT_CH)
     ch_spk_chip = pill_button(xr_opts, "", lambda e: mix_speakers_menu(e),
@@ -3346,30 +3490,61 @@ def run_gui(initial_url: str | None = None):
         status_var.set("Export will use your custom Person / Background Sound mix (click Original on a clip to bypass).")
 
     def refresh_extract():
-        for k in ("video", "audio", "voice", "channels"):
+        for k in ("video", "slowmo", "audio", "voice", "channels"):
             mode_bar.set_item(k, on=(ex["mode"] == k))
         mode_bar.set_item("voice", text=("Voice only" if filt["ok"]
                                          else ("Installing..." if filt["proc"] else "Voice only ↓")))
         mode_bar.set_item("channels", text=("Channels" if ch_ok[0] else "Channels ↓"))
         mode_bar.redraw()
         update_zoom_chip()
-        for w_ in (res_chip, zoom_chip, ch_preset_chip, ch_spk_chip, opt_chip, ch_mixer_chip, mix_badge_chip):
+        for w_ in (slow_speed_chip, deblur_chip, rife_chip, res_chip, zoom_chip, bgm_chip,
+                   ch_preset_chip, ch_spk_chip, opt_chip, ch_mixer_chip, mix_badge_chip):
             w_.pack_forget()
         fmt_s = f"{ex['fmt'].upper()} {ex['bitrate']}k" if ex["fmt"] in ("mp3", "m4a", "opus") else ex["fmt"].upper()
         has_mix = _has_active_custom_mix()
+        bgm_chip.text = "AI BGM ✓" if (ex["bgm_on"] and bgm["wav"] and os.path.isfile(bgm["wav"])) else "AI BGM"
+        paint_accent_chip(bgm_chip, ex["bgm_on"] or bgm["open"])
         if ex["mode"] == "video":
             res_chip.text = ("Best" if ex["res"] == "best" else ex["res"] + "p") + " ▾"
             paint_chip(res_chip, False)
             res_chip.pack(side="left", padx=(0, px(6)))
             zoom_chip.pack(side="left", padx=(0, px(6)))
-            opt_chip.text = ("Options · Enhance" if ex["enhance"] else "Options") + " ▾"
-            paint_accent_chip(opt_chip, ex["enhance"])
+            bgm_chip.pack(side="left", padx=(0, px(6)))
+            extras = (["Deblur"] if ex["vid_deblur"] else []) + (["Enhance"] if ex["enhance"] else [])
+            opt_chip.text = ("Options · " + " · ".join(extras) if extras else "Options") + " ▾"
+            paint_accent_chip(opt_chip, bool(extras))
             if opt_chip.tooltip:
                 opt_chip.tooltip.text = (f"MP4 · pad {ex['pad']}s"
+                                         + (" · AI Deblur ON" if ex["vid_deblur"] else "")
                                          + (" · Enhance ON" if ex["enhance"] else "")
-                                         + " (click for Enhance, ClearZoom model & padding)")
+                                         + " (click for AI Deblur, Enhance, ClearZoom model & padding)")
             opt_chip.pack(side="left", padx=(0, px(6)))
             if has_mix:
+                paint_accent_chip(mix_badge_chip, True)
+                mix_badge_chip.pack(side="left", padx=(0, px(6)))
+        elif ex["mode"] == "slowmo":
+            sp = max(0.05, min(0.95, float(ex["slow_speed"])))
+            slow_speed_chip.text = f"{sp:g}x ▾"
+            paint_chip(slow_speed_chip, False)
+            slow_speed_chip.pack(side="left", padx=(0, px(6)))
+            paint_accent_chip(deblur_chip, ex["deblur"])
+            deblur_chip.pack(side="left", padx=(0, px(6)))
+            paint_accent_chip(rife_chip, ex["rife"])
+            rife_chip.pack(side="left", padx=(0, px(6)))
+            bgm_chip.pack(side="left", padx=(0, px(6)))
+            res_chip.text = ("Best" if ex["res"] == "best" else ex["res"] + "p") + " ▾"
+            paint_chip(res_chip, False)
+            res_chip.pack(side="left", padx=(0, px(6)))
+            zoom_chip.pack(side="left", padx=(0, px(6)))
+            extras = (["Muted"] if ex["slow_mute"] else []) + (["Enhance"] if ex["enhance"] else [])
+            opt_chip.text = ("Options · " + " · ".join(extras) if extras else "Options") + " ▾"
+            paint_accent_chip(opt_chip, bool(extras))
+            if opt_chip.tooltip:
+                opt_chip.tooltip.text = (f"Slow-Mo {sp:g}x · Deblur model: {ex['deblur_model']} · pad {ex['pad']}s"
+                                         + (" · Audio muted" if ex["slow_mute"] else " · Slowed audio")
+                                         + " (click for Deblur model, audio & padding)")
+            opt_chip.pack(side="left", padx=(0, px(6)))
+            if has_mix and not ex["slow_mute"]:
                 paint_accent_chip(mix_badge_chip, True)
                 mix_badge_chip.pack(side="left", padx=(0, px(6)))
         elif ex["mode"] == "channels":
@@ -3414,6 +3589,7 @@ def run_gui(initial_url: str | None = None):
         paint_chip(folder_chip, False)
         update_scope()
         refresh_mixer_chrome()
+        refresh_bgm_chrome()
 
     def use_whole() -> bool:
         return ex["whole"] or not clips()
@@ -3443,6 +3619,27 @@ def run_gui(initial_url: str | None = None):
         ex["merge"] = merge
         update_scope()
         persist()
+
+    def slow_speed_menu(e):
+        m = tk.Menu(root, **menu_kw)
+
+        def sets(v):
+            ex["slow_speed"] = float(v)
+            refresh_extract()
+            persist()
+        cur = float(ex["slow_speed"])
+        for v, desc in ((0.5, "0.5x  (2x slower)"), (0.25, "0.25x  (4x slower)"),
+                        (0.2, "0.2x  (5x slower)"), (0.1, "0.1x  (10x slower)")):
+            m.add_command(label=desc + ("   ✓" if abs(cur - v) < 1e-3 else ""), command=lambda v=v: sets(v))
+        try:
+            ps = float(speed_var.get())
+        except ValueError:
+            ps = 1.0
+        if 0.05 <= ps < 0.99 and all(abs(ps - v) >= 1e-3 for v in (0.5, 0.25, 0.2, 0.1)):
+            m.add_separator()
+            m.add_command(label=f"Match player speed ({ps:g}x)" + ("   ✓" if abs(cur - ps) < 1e-3 else ""),
+                          command=lambda ps=ps: sets(ps))
+        popup_above(m, e.widget)
 
     def res_menu(e):
         m = tk.Menu(root, **menu_kw)
@@ -3526,7 +3723,7 @@ def run_gui(initial_url: str | None = None):
             ex[k] = v
             refresh_extract()
             persist()
-        if ex["mode"] != "video":
+        if ex["mode"] not in ("video", "slowmo"):
             for f in (yc.FORMATS if yc else ["mp3"]):
                 m.add_command(label=f.upper() + ("   ✓" if ex["fmt"] == f else ""), command=lambda f=f: setv("fmt", f))
             m.add_separator()
@@ -3553,6 +3750,24 @@ def run_gui(initial_url: str | None = None):
                                   command=lambda: flip("ch_trimmed"))
             m.add_separator()
         else:
+            vm = videomotion_mod()
+            if ex["mode"] == "video":
+                m.add_command(label="AI Deblur (reduce motion blur)" + ("   ✓" if ex["vid_deblur"] else ""),
+                              command=lambda: flip("vid_deblur"))
+            if ex["mode"] == "slowmo" or ex["vid_deblur"]:
+                if ex["mode"] == "video":
+                    m.add_separator()
+                dm = vm.DEBLUR_MODELS if vm else {"reds": ("NAFNet-REDS (video, best)",)}
+                for k_, vals in dm.items():
+                    m.add_command(label="Deblur: " + vals[0] + ("   ✓" if ex["deblur_model"] == k_ else ""),
+                                  command=lambda k_=k_: setv("deblur_model", k_))
+            if ex["mode"] == "slowmo":
+                m.add_separator()
+                m.add_command(label="Slow-mo audio: Keep slowed audio" + ("   ✓" if not ex["slow_mute"] else ""),
+                              command=lambda: setv("slow_mute", False))
+                m.add_command(label="Slow-mo audio: Mute audio" + ("   ✓" if ex["slow_mute"] else ""),
+                              command=lambda: setv("slow_mute", True))
+            m.add_separator()
             m.add_command(label="Enhance frames (AI restore, slow)" + ("   ✓" if ex["enhance"] else ""),
                           command=lambda: flip("enhance"))
             cz = clearzoom()
@@ -3582,6 +3797,304 @@ def run_gui(initial_url: str | None = None):
         if frac:
             prog.create_rectangle(0, px(1), w * max(0.0, min(1.0, frac)), h - px(1), fill=RED, width=0)
 
+    # =========================================================== AI BGM Studio
+    bgm = {"open": False, "busy": False, "proc": None, "wav": None, "sig": None,
+           "dur": 0.0, "playing": False, "dir": None, "inst_proc": None}
+
+    def _bgm_active_prompt() -> str:
+        txt = bgm_prompt_var.get().strip()
+        if txt:
+            return txt
+        bm = bgmmusic_mod()
+        if bm:
+            return bm.PRESETS.get(ex["bgm_preset"], bm.PRESETS["stadium"])[1] or bm.PRESETS["stadium"][1]
+        return "epic soccer stadium highlight anthem, driving drums, brass fanfare, energetic instrumental, no vocals"
+
+    def _bgm_target_duration() -> float:
+        cl_ = [] if use_whole() else list(clips())
+        if cl_:
+            base = sum(b - a for a, b, _ in cl_) if (len(cl_) > 1 and ex["merge"]) else max(b - a for a, b, _ in cl_)
+        else:
+            base = float(state["dur"] or 18.0)
+        if ex["mode"] == "slowmo":
+            sp = max(0.05, min(0.95, float(ex["slow_speed"])))
+            base = base / sp
+        return max(6.0, min(45.0, round(base, 1)))
+
+    def draw_bgm_prog(frac: float):
+        bgm_prog.delete("all")
+        w = max(bgm_prog.winfo_width(), 20)
+        h = px(5)
+        bgm_prog.create_rectangle(0, px(1), w, h - px(1), fill="#333333", width=0)
+        if frac > 0:
+            bgm_prog.create_rectangle(0, px(1), w * max(0.0, min(1.0, frac)), h - px(1), fill="#38bdf8", width=0)
+
+    def refresh_bgm_chrome():
+        bm = bgmmusic_mod()
+        plab = bm.PRESETS.get(ex["bgm_preset"], ("Soccer: Stadium Anthem", ""))[0] if bm else "Soccer: Stadium Anthem"
+        bgm_preset_chip.text = plab + " ▾"
+        paint_chip(bgm_preset_chip, False)
+        bgm_model_chip.text = ("Small (Fast)" if ex["bgm_model"] == "small" else "Medium (Best)") + " ▾"
+        paint_chip(bgm_model_chip, False)
+        if bgm["busy"]:
+            bgm_gen_chip.text = "Cancel"
+            bgm_gen_chip.colors = ("#5a2020", "#7a2c2c", "white")
+        else:
+            has_w = bool(bgm["wav"] and os.path.isfile(bgm["wav"]))
+            bgm_gen_chip.text = "Regenerate" if has_w else "Generate"
+            bgm_gen_chip.colors = (RED, "#cc0029", "white")
+        bgm_gen_chip.redraw()
+        has_w = bool(bgm["wav"] and os.path.isfile(bgm["wav"]))
+        if has_w and not bgm["busy"]:
+            bgm_play_chip.text = "Stop" if bgm["playing"] else "Listen"
+            paint_accent_chip(bgm_play_chip, bgm["playing"])
+            bgm_play_chip.pack(side="left", padx=px(4), after=bgm_gen_chip)
+            paint_chip(bgm_save_chip, False)
+            bgm_save_chip.pack(side="left", padx=px(4), after=bgm_play_chip)
+        else:
+            bgm_play_chip.pack_forget()
+            bgm_save_chip.pack_forget()
+        bgm_use_chip.text = "Include in export ✓" if ex["bgm_on"] else "Include in export"
+        paint_accent_chip(bgm_use_chip, ex["bgm_on"])
+
+    def toggle_bgm_panel(show: bool | None = None):
+        want = (not bgm["open"]) if show is None else bool(show)
+        bgm["open"] = want
+        if want:
+            if not ex["bgm_on"]:
+                ex["bgm_on"] = True
+                persist()
+            bgm_panel.pack(fill="x", before=ex_sep)
+            draw_bgm_prog(1.0 if (bgm["wav"] and os.path.isfile(bgm["wav"])) else 0.0)
+        else:
+            bgm_panel.pack_forget()
+        refresh_extract()
+
+    def bgm_preset_menu(e):
+        bm = bgmmusic_mod()
+        if not bm:
+            return
+        m = tk.Menu(root, **menu_kw)
+
+        def pick(k_):
+            ex["bgm_preset"] = k_
+            if k_ != "custom":
+                p_ = bm.PRESETS[k_][1]
+                bgm_prompt_var.set(p_)
+                ex["bgm_prompt"] = p_
+            else:
+                bgm_prompt_entry.focus_set()
+                bgm_prompt_entry.select_range(0, "end")
+            refresh_bgm_chrome()
+            persist()
+        for k_ in bm.PRESET_ORDER:
+            lb = bm.PRESETS[k_][0]
+            m.add_command(label=lb + ("   ✓" if ex["bgm_preset"] == k_ else ""), command=lambda k_=k_: pick(k_))
+        popup_above(m, e.widget)
+
+    def bgm_model_menu(e):
+        bm = bgmmusic_mod()
+        if not bm:
+            return
+        m = tk.Menu(root, **menu_kw)
+
+        def pick(k_):
+            ex["bgm_model"] = k_
+            refresh_bgm_chrome()
+            persist()
+        for k_, (lb, _repo) in bm.MODELS.items():
+            m.add_command(label=lb + ("   ✓" if ex["bgm_model"] == k_ else ""), command=lambda k_=k_: pick(k_))
+        popup_above(m, e.widget)
+
+    def _on_bgm_prompt_edit(_e=None):
+        ex["bgm_prompt"] = bgm_prompt_var.get()
+
+    bgm_prompt_entry.bind("<KeyRelease>", _on_bgm_prompt_edit)
+    bgm_prompt_entry.bind("<FocusOut>", lambda _e: (_on_bgm_prompt_edit(), persist()))
+    bgm_prompt_entry.bind("<Return>", lambda _e: (_on_bgm_prompt_edit(), start_or_cancel_bgm_gen()))
+    bgm_prompt_entry.bind("<Escape>", lambda _e: root.focus_set())
+
+    def bgm_engine_ready() -> bool:
+        bm = bgmmusic_mod()
+        if bm and bm.musicgen_available():
+            return True
+        if bgm["inst_proc"] and bgm["inst_proc"].poll() is None:
+            status_var.set("AI BGM packages are still installing...")
+            return False
+        if not messagebox.askyesno(
+            APP_NAME,
+            "AI BGM uses Meta MusicGen Stereo (PyTorch + HuggingFace transformers).\n\n"
+            "Install `transformers` into YtubeCatcher's Python environment now?",
+        ):
+            return False
+        exe = sys.executable
+        con = os.path.join(os.path.dirname(exe), "python.exe")
+        if os.path.basename(exe).lower() == "pythonw.exe" and os.path.isfile(con):
+            exe = con
+        bgm["inst_proc"] = subprocess.Popen([exe, "-m", "pip", "install", "transformers"],
+                                            cwd=HERE, creationflags=0x00000010 if os.name == "nt" else 0)
+        status_var.set("Installing transformers for AI BGM - click Generate again when it finishes.")
+        return False
+
+    def run_bgm_subprocess(prompt: str, duration: float, model_key: str,
+                           progress_cb=lambda f, t: None, store_proc: bool = False) -> str:
+        import tempfile
+        exe = sys.executable
+        con = os.path.join(os.path.dirname(exe), "python.exe")
+        if os.path.basename(exe).lower() == "pythonw.exe" and os.path.isfile(con):
+            exe = con
+        if not bgm["dir"] or not os.path.isdir(bgm["dir"]):
+            bgm["dir"] = tempfile.mkdtemp(prefix="ytc_bgm_")
+        dst_wav = os.path.join(bgm["dir"], f"ai_bgm_{int(time.time() * 1000) % 1000000}.wav")
+        args = [exe, os.path.join(HERE, "bgmmusic.py"), "--dst", dst_wav,
+                "--preset", ex["bgm_preset"], "--prompt", prompt,
+                "--duration", f"{float(duration):.2f}", "--model", model_key]
+        p_ = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                              text=True, encoding="utf-8", errors="replace", **_no_window())
+        if store_proc:
+            bgm["proc"] = p_
+        tail = []
+        for line in p_.stdout:
+            line = line.rstrip()
+            if line.startswith("P "):
+                f_, _, txt = line[2:].partition(" ")
+                try:
+                    progress_cb(float(f_), txt)
+                except ValueError:
+                    pass
+            elif line.startswith("L "):
+                q.put(("xlog", line[2:]))
+            elif line:
+                tail = (tail + [line])[-20:]
+        rc = p_.wait()
+        if store_proc and bgm["proc"] is p_:
+            bgm["proc"] = None
+        if rc != 0:
+            raise RuntimeError("AI BGM generation failed: " + "\n".join(tail)[-500:])
+        return dst_wav
+
+    def stop_bgm_listen():
+        if bgm["playing"]:
+            bgm["playing"] = False
+            if os.name == "nt":
+                try:
+                    import winsound
+                    winsound.PlaySound(None, winsound.SND_PURGE)
+                except Exception:
+                    pass
+            refresh_bgm_chrome()
+
+    def toggle_bgm_listen():
+        if bgm["playing"]:
+            stop_bgm_listen()
+            return
+        w_ = bgm.get("wav")
+        if not w_ or not os.path.isfile(w_):
+            bgm_status_var.set("Click Generate first to create an AI BGM track.")
+            return
+        if os.name == "nt":
+            try:
+                import winsound
+                winsound.PlaySound(w_, winsound.SND_FILENAME | winsound.SND_ASYNC)
+                bgm["playing"] = True
+                refresh_bgm_chrome()
+                bgm_status_var.set(f"Playing AI BGM ({bgm['dur']:.1f}s) — click Stop to silence.")
+                # Auto-reset Listen button after track duration finishes
+                dur_ms = int((bgm["dur"] or 15.0) * 1000) + 400
+                cur_wav = w_
+
+                def _auto_done():
+                    if bgm["playing"] and bgm.get("wav") == cur_wav:
+                        bgm["playing"] = False
+                        refresh_bgm_chrome()
+                root.after(dur_ms, _auto_done)
+            except Exception as ex_:  # noqa: BLE001
+                bgm_status_var.set(f"Preview playback failed: {ex_}")
+
+    def save_bgm_wav():
+        w_ = bgm.get("wav")
+        if not w_ or not os.path.isfile(w_):
+            return
+        os.makedirs(ex["out_dir"], exist_ok=True)
+        base_ = safe_name((state["title"] or "soccer") + f" - AI BGM ({ex['bgm_preset']})")
+        dst = os.path.join(ex["out_dir"], base_ + ".wav")
+        n_ = 2
+        while os.path.exists(dst):
+            dst = os.path.join(ex["out_dir"], f"{base_} ({n_}).wav")
+            n_ += 1
+        shutil.copy2(w_, dst)
+        add_output_row(dst)
+        bgm_status_var.set(f"Saved AI BGM: {os.path.basename(dst)}")
+
+    def start_or_cancel_bgm_gen():
+        if bgm["busy"]:
+            p_ = bgm.get("proc")
+            if p_ and p_.poll() is None:
+                try:
+                    p_.terminate()
+                except Exception:
+                    pass
+            bgm["busy"] = False
+            draw_bgm_prog(0.0)
+            bgm_status_var.set("AI BGM generation cancelled.")
+            refresh_bgm_chrome()
+            return
+        if not bgm_engine_ready():
+            return
+        stop_bgm_listen()
+        prompt = _bgm_active_prompt()
+        ex["bgm_prompt"] = prompt
+        ex["bgm_on"] = True
+        dur = _bgm_target_duration()
+        model_k = ex["bgm_model"]
+        bgm["busy"] = True
+        draw_bgm_prog(0.03)
+        bgm_status_var.set(f"Generating {dur:.0f}s stereo AI soccer BGM...")
+        refresh_extract()
+        persist()
+
+        def worker():
+            try:
+                wav = run_bgm_subprocess(
+                    prompt, dur, model_k,
+                    progress_cb=lambda f_, t_: q.put(("call", lambda f_=f_, t_=t_: (draw_bgm_prog(f_), bgm_status_var.set(t_)))),
+                    store_proc=True,
+                )
+
+                def _done():
+                    bgm["busy"] = False
+                    bgm["wav"] = wav
+                    bgm["sig"] = (prompt, model_k)
+                    bgm["dur"] = dur
+                    draw_bgm_prog(1.0)
+                    bgm_status_var.set(f"Ready — {dur:.1f}s stereo AI BGM (click Listen or Extract).")
+                    refresh_extract()
+                q.put(("call", _done))
+            except Exception as err_:  # noqa: BLE001
+                msg = str(err_)
+
+                def _fail():
+                    if bgm["busy"]:
+                        bgm["busy"] = False
+                        draw_bgm_prog(0.0)
+                        bgm_status_var.set(msg[-220:])
+                        refresh_extract()
+                q.put(("call", _fail))
+        threading.Thread(target=worker, daemon=True).start()
+
+    def cleanup_bgm():
+        stop_bgm_listen()
+        p_ = bgm.get("proc")
+        if p_ and p_.poll() is None:
+            try:
+                p_.kill()
+            except Exception:
+                pass
+        d_ = bgm.get("dir")
+        if d_ and os.path.isdir(d_):
+            shutil.rmtree(d_, ignore_errors=True)
+            bgm["dir"] = None
+
     def _custom_mix_for_range(a: float | None, b: float | None):
         """Return (res, volumes, mutes, solos) if a non-bypassed custom split mix exists for [a, b] or whole video."""
         if a is not None and b is not None:
@@ -3604,12 +4117,14 @@ def run_gui(initial_url: str | None = None):
             return _custom_mix_for_range(None, None) is not None
         return any(_custom_mix_for_range(a, b) is not None for a, b, _ in cl_)
 
-    def _mux_wav_onto_mp4(video_mp4: str, audio_wav: str, dst_mp4: str, ff: str) -> str:
+    def _mux_wav_onto_mp4(video_mp4: str, audio_wav: str, dst_mp4: str, ff: str, speed: float = 1.0) -> str:
+        vm = videomotion_mod()
+        af = (vm.combine_audio_args([], speed=speed, mute=False) if vm and speed < 0.999 else [])
         r = subprocess.run([
             ff, "-v", "error", "-y",
             "-i", video_mp4, "-i", audio_wav,
             "-map", "0:v:0", "-map", "1:a:0",
-            "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+            "-c:v", "copy", *af, "-c:a", "aac", "-b:a", "192k",
             "-shortest", "-movflags", "+faststart", dst_mp4,
         ], stdin=subprocess.DEVNULL, capture_output=True, **_no_window())
         if r.returncode != 0:
@@ -3632,17 +4147,32 @@ def run_gui(initial_url: str | None = None):
             pad = float(ex["pad"])
         except ValueError:
             pad = 0.0
-        zoom_on = ex["mode"] == "video" and ex["zoom"] and bool(zoom_keys())
-        enhance = ex["mode"] == "video" and ex["enhance"]
-        if (zoom_on or enhance) and not zoom_engine_ready():
-            return
-        if ex["mode"] == "channels" and not channels_engine_ready(ex["ch_preset"]):
-            return
         mode = ex["mode"]
-        # Snapshot any ready custom channel mixes (expanded clip or Channel Mixer) for Video / Audio export!
+        is_vid = mode in ("video", "slowmo")
+        slow_on = mode == "slowmo"
+        slow_speed = max(0.05, min(0.95, float(ex["slow_speed"]))) if slow_on else 1.0
+        deblur_on = (ex["deblur"] if slow_on else ex["vid_deblur"]) if is_vid else False
+        rife_on = slow_on and bool(ex["rife"])
+        mute_slow = slow_on and bool(ex["slow_mute"])
+        zoom_on = is_vid and ex["zoom"] and bool(zoom_keys())
+        enhance = is_vid and ex["enhance"]
+        need_gpu = zoom_on or enhance or deblur_on or slow_on
+        bgm_on = is_vid and bool(ex["bgm_on"])
+        if need_gpu and not zoom_engine_ready():
+            return
+        if bgm_on and not bgm_engine_ready():
+            return
+        if mode == "channels" and not channels_engine_ready(ex["ch_preset"]):
+            return
+        bgm_prompt_snap = _bgm_active_prompt() if bgm_on else ""
+        bgm_model_snap = ex["bgm_model"]
+        bgm_vol_snap = int(ex["bgm_vol"])
+        bgm_orig_snap = int(ex["bgm_orig_vol"])
+        vid_suffix = (f" ({slow_speed:g}x slow-mo)" if slow_on else (" (deblur)" if deblur_on else ""))
+        # Snapshot any ready custom channel mixes (expanded clip or Channel Mixer) for Video / Slow-Mo / Audio export!
         clip_mixes = {}
         whole_mix = None
-        if mode in ("video", "audio"):
+        if (is_vid and not mute_slow) or mode == "audio":
             if cl:
                 for ci_, (ca_, cb_, _) in enumerate(cl):
                     cm_ = _custom_mix_for_range(ca_, cb_)
@@ -3656,9 +4186,11 @@ def run_gui(initial_url: str | None = None):
                       pad=(0.0 if has_cmix else pad) if cl else 0.0, **cookie_settings(),
                       log=lambda m: q.put(("xlog", m)),
                       progress=lambda p, t: q.put(("xprog", (p, t))))
-        if zoom_on or enhance:
+        if need_gpu:
             common["transform"] = zoom_transform([list(k_) for k_ in zoom_keys()] if zoom_on else [],
-                                                 ex["zoom_model"], enhance)
+                                                 ex["zoom_model"], enhance,
+                                                 deblur=deblur_on, deblur_model=ex["deblur_model"],
+                                                 speed=slow_speed, rife=rife_on, mute_audio=mute_slow)
         busy[0] = True
         go_chip.text = "Working..."
         go_chip.colors = ("#5a5a5a", "#5a5a5a", "white")
@@ -3667,6 +4199,10 @@ def run_gui(initial_url: str | None = None):
         what = (f"{len(cl)} clip{'s' if len(cl) != 1 else ''}"
                 + ("" if len(cl) < 2 else " -> 1 file" if ex["merge"] else " -> separate files")
                 if cl else "the whole video") + (" with custom mix" if has_cmix else "") + (
+                f" + Slow-Mo {slow_speed:g}x" if slow_on else "") + (
+                " + AI Deblur" if deblur_on else "") + (
+                " + Smooth AI" if rife_on else "") + (
+                " + AI BGM" if bgm_on else "") + (
                 " + ClearZoom" if zoom_on else "") + (" + Enhance" if enhance else "")
         prog_var.set(f"Starting - {what}...")
         url = state["url"]
@@ -3687,6 +4223,38 @@ def run_gui(initial_url: str | None = None):
                 os.makedirs(ex["out_dir"], exist_ok=True)
                 p_cb = lambda p, t: q.put(("xprog", (p, t)))  # noqa: E731
 
+                def _apply_ai_bgm(files):
+                    if not (bgm_on and files and ff_exe):
+                        return files
+                    bm = bgmmusic_mod()
+                    if not bm:
+                        return files
+                    max_dur = 10.0
+                    for fp in files:
+                        d_, _ = bm._probe_video(ff_exe, fp)
+                        if d_ > max_dur:
+                            max_dur = d_
+                    want_sig = (bgm_prompt_snap, bgm_model_snap)
+                    wav_p = bgm.get("wav") if (bgm.get("wav") and os.path.isfile(bgm["wav"]) and bgm.get("sig") == want_sig) else None
+                    if not wav_p:
+                        p_cb(80, "Composing AI soccer BGM...")
+                        gen_dur = min(max(max_dur, 6.0), 45.0)
+                        wav_p = run_bgm_subprocess(
+                            bgm_prompt_snap, gen_dur, bgm_model_snap,
+                            progress_cb=lambda f_, t_: p_cb(80 + 14 * f_, t_),
+                        )
+                        bgm["wav"] = wav_p
+                        bgm["sig"] = want_sig
+                        bgm["dur"] = gen_dur
+                        q.put(("call", refresh_extract))
+                    for idx_, fp in enumerate(files):
+                        p_cb(95, f"Mixing AI BGM onto video {idx_ + 1}/{len(files)}...")
+                        tmp_b = fp + ".bgm.mp4"
+                        bm.mix_bgm_onto_video(fp, wav_p, tmp_b, ff_exe,
+                                              music_vol=bgm_vol_snap, orig_vol=bgm_orig_snap)
+                        os.replace(tmp_b, fp)
+                    return files
+
                 # Custom mixed sound + Video / Audio export path!
                 if has_cmix and cs_mod:
                     # 1. Whole video with custom mix
@@ -3697,20 +4265,20 @@ def run_gui(initial_url: str | None = None):
                             files = [cs_mod.export_custom_mix(res_, gains_, ex["out_dir"], stem_title,
                                                               ex["fmt"], ex["bitrate"], ffmpeg=ff_exe,
                                                               artist=artist, progress=p_cb)]
-                        elif not (zoom_on or enhance) and src_vid:
+                        elif not need_gpu and src_vid:
                             files = [cs_mod.export_video_with_mix(res_, gains_, src_vid, ex["out_dir"],
                                                                   stem_title, ffmpeg=ff_exe,
                                                                   headers=vid_hdrs, progress=p_cb)]
                         else:
-                            files = yc.dump_video([url], resolution=ex["res"], **common)
+                            files = yc.dump_video([url], resolution=ex["res"], suffix=vid_suffix, **common)
                             if files and ff_exe:
-                                p_cb(0.92, "Muxing custom audio mix onto video...")
+                                p_cb(90, "Muxing custom audio mix onto video...")
                                 tw = os.path.join(res_["dir"], "_extract_mix.wav")
                                 cs_mod.render_custom_mix_wav(res_, gains_, tw)
                                 tmp_m = files[0] + ".mix.mp4"
-                                _mux_wav_onto_mp4(files[0], tw, tmp_m, ff_exe)
+                                _mux_wav_onto_mp4(files[0], tw, tmp_m, ff_exe, speed=slow_speed)
                                 os.replace(tmp_m, files[0])
-                        q.put(("xdone", files))
+                        q.put(("xdone", _apply_ai_bgm(files)))
                         return
 
                     # 2. Single clip with custom mix
@@ -3723,20 +4291,20 @@ def run_gui(initial_url: str | None = None):
                             files = [cs_mod.export_custom_mix(res_, gains_, ex["out_dir"], stem_title,
                                                               ex["fmt"], ex["bitrate"], tag=tag_,
                                                               ffmpeg=ff_exe, artist=artist, progress=p_cb)]
-                        elif not (zoom_on or enhance) and src_vid:
+                        elif not need_gpu and src_vid:
                             files = [cs_mod.export_video_with_mix(res_, gains_, src_vid, ex["out_dir"],
                                                                   stem_title, tag=tag_, ffmpeg=ff_exe,
                                                                   headers=vid_hdrs, progress=p_cb)]
                         else:
-                            files = yc.dump_video([url], resolution=ex["res"], **common)
+                            files = yc.dump_video([url], resolution=ex["res"], suffix=vid_suffix, **common)
                             if files and ff_exe:
-                                p_cb(0.92, "Muxing custom audio mix onto clip video...")
+                                p_cb(90, "Muxing custom audio mix onto clip video...")
                                 tw = os.path.join(res_["dir"], "_extract_mix.wav")
                                 cs_mod.render_custom_mix_wav(res_, gains_, tw)
                                 tmp_m = files[0] + ".mix.mp4"
-                                _mux_wav_onto_mp4(files[0], tw, tmp_m, ff_exe)
+                                _mux_wav_onto_mp4(files[0], tw, tmp_m, ff_exe, speed=slow_speed)
                                 os.replace(tmp_m, files[0])
-                        q.put(("xdone", files))
+                        q.put(("xdone", _apply_ai_bgm(files)))
                         return
 
                     # 3. Multiple clips where 1+ clips have custom mixes
@@ -3759,7 +4327,7 @@ def run_gui(initial_url: str | None = None):
                                                                       ex["bitrate"], tag=tag_, ffmpeg=ff_exe,
                                                                       artist=artist)
                                         per_files.append(f_)
-                                    elif not (zoom_on or enhance) and src_vid:
+                                    elif not need_gpu and src_vid:
                                         f_ = cs_mod.export_video_with_mix(res_, gains_, src_vid, dst_d,
                                                                           stem_title, tag=tag_, ffmpeg=ff_exe,
                                                                           headers=vid_hdrs)
@@ -3768,20 +4336,20 @@ def run_gui(initial_url: str | None = None):
                                         kw1 = {**common, "out_dir": dst_d, "combine": False,
                                                "timeline": [(None, fmt_precise(ca_), fmt_precise(cb_))],
                                                "clip_volumes": [clvl_], "pad": 0.0}
-                                        fs1 = yc.dump_video([url], resolution=ex["res"], **kw1)
+                                        fs1 = yc.dump_video([url], resolution=ex["res"], suffix=vid_suffix, **kw1)
                                         if fs1 and ff_exe:
                                             tw = os.path.join(res_["dir"], f"_extract_mix_{ci_}.wav")
                                             cs_mod.render_custom_mix_wav(res_, gains_, tw)
                                             tm = fs1[0] + ".mix.mp4"
-                                            _mux_wav_onto_mp4(fs1[0], tw, tm, ff_exe)
+                                            _mux_wav_onto_mp4(fs1[0], tw, tm, ff_exe, speed=slow_speed)
                                             os.replace(tm, fs1[0])
                                             per_files.append(fs1[0])
                                 else:
                                     kw1 = {**common, "out_dir": dst_d, "combine": False,
                                            "timeline": [(None, fmt_precise(ca_), fmt_precise(cb_))],
                                            "clip_volumes": [clvl_], "pad": 0.0}
-                                    if mode == "video":
-                                        per_files.extend(yc.dump_video([url], resolution=ex["res"], **kw1))
+                                    if is_vid:
+                                        per_files.extend(yc.dump_video([url], resolution=ex["res"], suffix=vid_suffix, **kw1))
                                     else:
                                         per_files.extend(yc.dump_audio([url], fmt="wav" if ex["merge"] else ex["fmt"],
                                                                        bitrate=ex["bitrate"], **kw1))
@@ -3793,9 +4361,9 @@ def run_gui(initial_url: str | None = None):
                                         ep = pf.replace("\\", "/").replace("'", "'\\''")
                                         fh.write(f"file '{ep}'\n")
                                 base_ = safe_name(stem_title)
-                                ext_ = "mp4" if mode == "video" else ex["fmt"]
-                                dst_m = cs_mod._unique_path(os.path.join(ex["out_dir"], f"{base_} (custom mix).{ext_}"))
-                                if mode == "video":
+                                ext_ = "mp4" if is_vid else ex["fmt"]
+                                dst_m = cs_mod._unique_path(os.path.join(ex["out_dir"], f"{base_} (custom mix){vid_suffix}.{ext_}"))
+                                if is_vid:
                                     c_cmd = [ff_exe, "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", lst_f,
                                              "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
                                              "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", dst_m]
@@ -3808,14 +4376,14 @@ def run_gui(initial_url: str | None = None):
                                 files = [dst_m]
                             else:
                                 files = per_files
-                            q.put(("xdone", files))
+                            q.put(("xdone", _apply_ai_bgm(files)))
                             return
                         finally:
                             shutil.rmtree(tmp_mc, ignore_errors=True)
 
                 def run(kw):
-                    if mode == "video":
-                        return yc.dump_video([url], resolution=ex["res"], **kw)
+                    if is_vid:
+                        return yc.dump_video([url], resolution=ex["res"], suffix=vid_suffix, **kw)
                     if mode == "channels":
                         return yc.dump_channels([url], preset=ex["ch_preset"], fmt=ex["fmt"],
                                                 bitrate=ex["bitrate"], multitrack=ex["ch_multitrack"],
@@ -3832,7 +4400,7 @@ def run_gui(initial_url: str | None = None):
                         raise
                     q.put(("xlog", "signed-in download found no formats (needs Deno) - retrying signed out"))
                     files = run({**common, "cookies_file": None, "cookies_browser": None})
-                q.put(("xdone", files))
+                q.put(("xdone", _apply_ai_bgm(files)))
             except Exception as ex_:  # noqa: BLE001
                 q.put(("xerr", yc.explain_cookie_error(str(ex_))))
         threading.Thread(target=work, daemon=True).start()
@@ -5126,7 +5694,8 @@ def run_gui(initial_url: str | None = None):
                            "finishes.")
         return False
 
-    def zoom_transform(keys, model, enhance=False):
+    def zoom_transform(keys, model, enhance=False, deblur=False, deblur_model="reds",
+                       speed=1.0, rife=True, mute_audio=False):
         """dump_video's cut step: render each cut through clearzoom.py (a child process, keeps the GPU apart)."""
         exe = sys.executable
         con = os.path.join(os.path.dirname(exe), "python.exe")
@@ -5135,7 +5704,17 @@ def run_gui(initial_url: str | None = None):
 
         def run(src, dst, t0, t1, volume=100):
             args = [exe, os.path.join(HERE, "clearzoom.py"), "--src", src, "--dst", dst, "--keys", json.dumps(keys),
-                    "--model", model, "--volume", json.dumps(volume)] + (["--enhance"] if enhance else [])
+                    "--model", model, "--volume", json.dumps(volume)]
+            if enhance:
+                args.append("--enhance")
+            if deblur:
+                args += ["--deblur", "--deblur-model", deblur_model]
+            if float(speed) < 0.999:
+                args += ["--speed", f"{float(speed):.4g}"]
+                if not rife:
+                    args.append("--no-rife")
+            if mute_audio:
+                args.append("--mute-audio")
             if t0 is not None:
                 args += ["--t0", f"{t0:.3f}"]
             if t1 is not None:
@@ -5153,7 +5732,7 @@ def run_gui(initial_url: str | None = None):
                 elif line:
                     tail = (tail + [line])[-20:]
             if p_.wait() != 0:
-                raise RuntimeError("ClearZoom failed: " + "\n".join(tail)[-600:])
+                raise RuntimeError("Video AI render failed: " + "\n".join(tail)[-600:])
             return dst
         return run
 
@@ -6001,6 +6580,7 @@ def run_gui(initial_url: str | None = None):
     def on_close():
         persist()
         zsharp_stop()
+        cleanup_bgm()
         reset_mixer(cleanup=True)
         try:
             if player:

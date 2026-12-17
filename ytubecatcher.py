@@ -1252,7 +1252,8 @@ def combine_videos(pieces: list[str], dst: str, ffmpeg: str, gap: float = 0.5) -
 def dump_video(inputs, out_dir, resolution="best", start=None, end=None, playlist=False,
                combine=False, gap=0.5, keep_clips=False, timeline=None, pad=0.0,
                cookies_browser=None, cookies_file=None, transform=None,
-               log=print, progress=lambda pct, text: None, clip_volumes=None) -> list[str]:
+               log=print, progress=lambda pct, text: None, clip_volumes=None,
+               suffix: str = "") -> list[str]:
     """Video mode: download as MP4 (or take local files), cut the ranges, optionally combine.
 
     transform(src, dst, t0, t1), if given, writes each cut in place of cut_video (e.g. ClearZoom)."""
@@ -1297,12 +1298,12 @@ def dump_video(inputs, out_dir, resolution="best", start=None, end=None, playlis
                 pieces.append((piece, stem))
                 log(f"   clip ready: {stem}{tag}")
                 if keep_clips:
-                    dst = _unique(os.path.join(out_dir, f"{stem}{tag}.mp4"))
+                    dst = _unique(os.path.join(out_dir, f"{stem}{tag}{suffix}.mp4"))
                     shutil.copy(piece, dst)
                     produced.append(dst)
                     log(f"   saved: {os.path.basename(dst)}")
                 continue
-            dst = _unique(os.path.join(out_dir, f"{stem}{tag}.mp4"))
+            dst = _unique(os.path.join(out_dir, f"{stem}{tag}{suffix}.mp4"))
             if volume == 100 and not tag and is_download and src.lower().endswith(".mp4") and not transform:
                 shutil.move(src, dst)                # whole video: keep the original stream
             else:
@@ -1384,7 +1385,7 @@ def dump_video(inputs, out_dir, resolution="best", start=None, end=None, playlis
             else:
                 import time
                 name = f"combined {time.strftime('%Y%m%d-%H%M%S')} ({len(pieces)} clips, {len(uniq)} sources)"
-            dst = _unique(os.path.join(out_dir, f"{name}.mp4"))
+            dst = _unique(os.path.join(out_dir, f"{name}{suffix}.mp4"))
             combine_videos([pth for pth, _ in pieces], dst, ffmpeg, gap)
             produced.append(dst)
             log(f"   saved: {os.path.basename(dst)}")

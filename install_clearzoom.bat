@@ -29,7 +29,7 @@ goto numpy
 echo No NVIDIA GPU found - installing CPU build of PyTorch (ClearZoom will be slow)...
 %PY% install torch
 :numpy
-%PY% install numpy
-%PYX% -c "import torch, numpy; print('ClearZoom engine OK - CUDA available:', torch.cuda.is_available())"
+%PY% install numpy safetensors transformers soundfile
+%PYX% -c "import torch, numpy, safetensors, transformers; print('ClearZoom / Slow-Mo / AI BGM engine OK - CUDA available:', torch.cuda.is_available())"
 echo Done. Press Extract again in YtubeCatcher.
 pause
